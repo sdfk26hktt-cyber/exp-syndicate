@@ -1099,12 +1099,29 @@ const AdminDashboard = () => {
     cancelBooking,
     syncSisuListings, 
     isSyncing, 
+    isRefreshingBookings,
+    refreshOpenHouseBookings,
     lastSyncedAt, 
     weeklyReportConfig, 
     updateWeeklyReportConfig, 
     sendWeeklyReportPrompt,
     toggleListingOpenHouseAvailability 
   } = useOpenHouse();
+
+  React.useEffect(() => {
+    if ((activeTab === 'pipeline' || activeTab === 'community') && typeof refreshOpenHouseBookings === 'function') {
+      refreshOpenHouseBookings({ silent: true });
+    }
+  }, [activeTab, refreshOpenHouseBookings]);
+
+  const handleRefreshOpenHouseRequests = async () => {
+    if (typeof refreshOpenHouseBookings === 'function') {
+      const updated = await refreshOpenHouseBookings({ silent: false });
+      const pendingCount = (updated || []).filter(b => b.status === 'pending').length;
+      setActionSuccessMsg(`🔄 Open house requests synced (${pendingCount} pending approval${pendingCount === 1 ? '' : 's'}).`);
+      setTimeout(() => setActionSuccessMsg(''), 4000);
+    }
+  };
   
   const [approvingBookingId, setApprovingBookingId] = useState(null);
   const [cancellingBookingId, setCancellingBookingId] = useState(null);
@@ -1224,9 +1241,33 @@ const AdminDashboard = () => {
           <h2 style={{marginTop: 0, marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-dark-navy)', fontSize: '1.2rem', fontWeight: 700}}>
             <Home size={22} style={{ color: 'var(--color-success)' }} /> Action Required: Open House Approvals ({pendingApprovals.length})
           </h2>
-          <span style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', backgroundColor: 'white', padding: '0.25rem 0.6rem', borderRadius: '4px', border: '1px solid rgba(16, 185, 129, 0.2)' }}>
-            Approving auto-creates FUB event with seller & texts hosting agent via LinqApp
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', backgroundColor: 'white', padding: '0.25rem 0.6rem', borderRadius: '4px', border: '1px solid rgba(16, 185, 129, 0.2)' }}>
+              Approving auto-creates FUB event with seller & texts hosting agent via LinqApp
+            </span>
+            <button
+              type="button"
+              onClick={handleRefreshOpenHouseRequests}
+              disabled={isRefreshingBookings}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.3rem 0.65rem',
+                borderRadius: '6px',
+                border: '1px solid rgba(16, 185, 129, 0.35)',
+                backgroundColor: 'white',
+                color: 'var(--color-dark-navy)',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+              title="Pull latest open house requests from database"
+            >
+              <RefreshCw size={13} className={isRefreshingBookings ? 'animate-spin' : ''} />
+              {isRefreshingBookings ? 'Syncing...' : 'Refresh'}
+            </button>
+          </div>
         </div>
         <div style={{display: 'flex', flexDirection: 'column', gap: '1rem', maxHeight: '420px', overflowY: 'auto', paddingRight: '0.5rem'}}>
           {pendingApprovals.map(booking => {
@@ -3017,6 +3058,24 @@ const AdminDashboard = () => {
                       Manage active host bookings, remove or cancel slots when agent/owner schedules adjust.
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleRefreshOpenHouseRequests}
+                    disabled={isRefreshingBookings}
+                    className="btn-secondary"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      padding: '0.45rem 0.85rem',
+                      fontSize: '0.84rem',
+                      fontWeight: 600
+                    }}
+                    title="Sync latest open house requests and approvals from cloud"
+                  >
+                    <RefreshCw size={15} className={isRefreshingBookings ? 'animate-spin' : ''} />
+                    {isRefreshingBookings ? 'Syncing Requests...' : 'Refresh Requests'}
+                  </button>
                 </div>
 
                 {bookings.filter(b => b.status === 'approved' || b.status === 'pending').length === 0 ? (

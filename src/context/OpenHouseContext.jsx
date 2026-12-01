@@ -50,6 +50,7 @@ export const OpenHouseProvider = ({ children }) => {
   });
 
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isRefreshingBookings, setIsRefreshingBookings] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(() => {
     try {
       return localStorage.getItem('syndicate_open_house_last_synced') || new Date().toISOString();
@@ -85,31 +86,91 @@ export const OpenHouseProvider = ({ children }) => {
     return defaultConfig;
   });
 
-  // Save bookings to state, localStorage, and Supabase cloud system config
-  const persistBookings = async (newBookings) => {
-    setBookings(newBookings);
+  const getBookingLatestTimestamp = (b) => {
+    if (!b) return 0;
+    const raw = b.cancelled_at || b.reviewed_at || b.updated_at || b.requested_at || b.created_at || '';
+    const t = Date.parse(raw);
+    return isNaN(t) ? 0 : t;
+  };
+
+  // Merge cloud bookings with local bookings by ID without dropping records created on other devices
+  const mergeBookingsLists = (primaryList = [], secondaryList = []) => {
+    const byId = new Map();
+    for (const item of secondaryList) {
+      if (item && item.id) byId.set(item.id, item);
+    }
+    for (const item of primaryList) {
+      if (!item || !item.id) continue;
+      const existing = byId.get(item.id);
+      if (!existing) {
+        byId.set(item.id, item);
+      } else {
+        const primaryTs = getBookingLatestTimestamp(item);
+        const existingTs = getBookingLatestTimestamp(existing);
+        byId.set(item.id, primaryTs >= existingTs ? item : existing);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      const tA = Date.parse(a.requested_at || a.created_at || '') || 0;
+      const tB = Date.parse(b.requested_at || b.created_at || '') || 0;
+      return tB - tA;
+    });
+  };
+
+  // Fetch latest bookings array directly from Supabase before mutating to prevent stale-tab overwrites
+  const fetchLatestCloudBookings = async () => {
+    if (!supabase) return null;
     try {
-      localStorage.setItem('syndicate_open_house_bookings', JSON.stringify(newBookings));
+      const { data: configRow, error } = await supabase
+        .from('agents')
+        .select('profile')
+        .eq('id', '__SYSTEM_CONFIG_OPEN_HOUSES__')
+        .maybeSingle();
+
+      if (!error && configRow?.profile?.bookings && Array.isArray(configRow.profile.bookings)) {
+        return configRow.profile.bookings;
+      }
+    } catch (err) {
+      console.warn('Could not fetch latest cloud bookings before save:', err);
+    }
+    return null;
+  };
+
+  // Atomically fetch fresh cloud bookings, apply a targeted mutation, and persist
+  const mutateAndPersistBookings = async (mutatorFn) => {
+    const cloudBookings = await fetchLatestCloudBookings();
+    const baseBookings = cloudBookings !== null
+      ? mergeBookingsLists(cloudBookings, bookings)
+      : [...bookings];
+
+    const mutated = mutatorFn(baseBookings);
+
+    setBookings(mutated);
+    try {
+      localStorage.setItem('syndicate_open_house_bookings', JSON.stringify(mutated));
     } catch (e) {
       console.warn('Could not persist open house bookings to localStorage:', e);
     }
 
     if (supabase) {
-      try {
-        await supabase.from('agents').upsert([{
-          id: '__SYSTEM_CONFIG_OPEN_HOUSES__',
-          name: 'Open House Bookings Config',
-          status: 'system',
-          profile: {
-            bookings: newBookings,
-            last_updated_at: new Date().toISOString(),
-            total_count: newBookings.length
-          }
-        }]);
-      } catch (err) {
-        console.warn('Error saving open house bookings to Supabase:', err);
+      const { error } = await supabase.from('agents').upsert([{
+        id: '__SYSTEM_CONFIG_OPEN_HOUSES__',
+        name: 'Open House Bookings Config',
+        status: 'system',
+        profile: {
+          bookings: mutated,
+          last_updated_at: new Date().toISOString(),
+          total_count: mutated.length
+        }
+      }], { onConflict: 'id' });
+
+      if (error) {
+        console.error('Supabase error persisting mutated open house bookings:', error);
+        throw error;
       }
     }
+
+    return mutated;
   };
 
   // Save listings to state, localStorage, and Supabase cloud system config
@@ -150,8 +211,7 @@ export const OpenHouseProvider = ({ children }) => {
     return 0;
   };
 
-  // 1. Strict Overlap Collision Checker
-  const checkOverlap = useCallback((listingId, date, startTime, endTime, excludeBookingId = null) => {
+  const checkOverlapAgainstList = useCallback((bookingsList, listingId, date, startTime, endTime, excludeBookingId = null) => {
     if (!listingId || !date || !startTime || !endTime) {
       return { hasConflict: false, conflict: null };
     }
@@ -168,17 +228,15 @@ export const OpenHouseProvider = ({ children }) => {
       };
     }
 
-    // Check against all existing active or pending bookings on that listing on that date
-    const conflictingBooking = bookings.find(b => {
+    const conflictingBooking = (bookingsList || []).find(b => {
       if (b.id === excludeBookingId) return false;
       if (b.listing_id !== listingId) return false;
       if (b.date !== date) return false;
-      if (b.status === 'rejected' || b.status === 'cancelled') return false; // Rejected/cancelled bookings don't occupy slots
+      if (b.status === 'rejected' || b.status === 'cancelled') return false;
 
       const existingStart = timeToMinutes(b.start_time);
       const existingEnd = timeToMinutes(b.end_time);
 
-      // Overlap occurs if proposed start is before existing end AND proposed end is after existing start
       return (proposedStart < existingEnd && proposedEnd > existingStart);
     });
 
@@ -199,10 +257,44 @@ export const OpenHouseProvider = ({ children }) => {
     }
 
     return { hasConflict: false, conflict: null };
-  }, [bookings, listings]);
+  }, [listings]);
 
-  // Load bookings and listings from Supabase on mount
-  const loadOpenHouseData = async () => {
+  // 1. Strict Overlap Collision Checker
+  const checkOverlap = useCallback((listingId, date, startTime, endTime, excludeBookingId = null) => {
+    return checkOverlapAgainstList(bookings, listingId, date, startTime, endTime, excludeBookingId);
+  }, [bookings, checkOverlapAgainstList]);
+
+  // Fast lightweight refresh of Open House bookings from Supabase
+  const refreshOpenHouseBookings = useCallback(async ({ silent = false } = {}) => {
+    if (!supabase) return [];
+    if (!silent) setIsRefreshingBookings(true);
+    try {
+      const { data: configRow, error } = await supabase
+        .from('agents')
+        .select('profile')
+        .eq('id', '__SYSTEM_CONFIG_OPEN_HOUSES__')
+        .maybeSingle();
+
+      if (!error && configRow?.profile?.bookings && Array.isArray(configRow.profile.bookings)) {
+        const cloudList = configRow.profile.bookings;
+        setBookings(cloudList);
+        try {
+          localStorage.setItem('syndicate_open_house_bookings', JSON.stringify(cloudList));
+        } catch (e) {
+          console.debug(e);
+        }
+        return cloudList;
+      }
+    } catch (err) {
+      console.debug('Could not refresh open house bookings:', err);
+    } finally {
+      if (!silent) setIsRefreshingBookings(false);
+    }
+    return bookings;
+  }, [bookings]);
+
+  // Load bookings and listings from Supabase
+  const loadOpenHouseData = useCallback(async () => {
     if (!supabase) return;
 
     try {
@@ -212,7 +304,7 @@ export const OpenHouseProvider = ({ children }) => {
           .from('agents')
           .select('*')
           .eq('id', '__SYSTEM_CONFIG_LISTINGS__')
-          .single();
+          .maybeSingle();
 
         if (configRow?.profile?.listings && Array.isArray(configRow.profile.listings) && configRow.profile.listings.length > 0) {
           setListings(configRow.profile.listings);
@@ -236,7 +328,7 @@ export const OpenHouseProvider = ({ children }) => {
           .from('agents')
           .select('*')
           .eq('id', '__SYSTEM_CONFIG_OPEN_HOUSES__')
-          .single();
+          .maybeSingle();
 
         if (configRow?.profile?.bookings && Array.isArray(configRow.profile.bookings)) {
           setBookings(configRow.profile.bookings);
@@ -256,12 +348,14 @@ export const OpenHouseProvider = ({ children }) => {
           .from('open_house_settings')
           .select('*')
           .eq('id', 'default')
-          .single();
+          .maybeSingle();
 
         if (dbSettings) {
-          const nextCfg = { ...weeklyReportConfig, ...dbSettings };
-          setWeeklyReportConfig(nextCfg);
-          try { localStorage.setItem('syndicate_open_house_config', JSON.stringify(nextCfg)); } catch (e) { console.debug(e); }
+          setWeeklyReportConfig(prev => {
+            const nextCfg = { ...prev, ...dbSettings };
+            try { localStorage.setItem('syndicate_open_house_config', JSON.stringify(nextCfg)); } catch (e) { console.debug(e); }
+            return nextCfg;
+          });
         }
       } catch (cfgErr) {
         console.debug('Using local weekly report configuration', cfgErr);
@@ -269,33 +363,56 @@ export const OpenHouseProvider = ({ children }) => {
     } catch (err) {
       console.warn('Could not load Open House data from Supabase, using cached state:', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadOpenHouseData();
 
-    // Real-time listener for instant cross-device updates between Agent and Admin
+    // Refresh bookings whenever browser tab or PWA regains focus / visibility
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        refreshOpenHouseBookings({ silent: true });
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    // Lightweight 25-second background sync while tab is visible so new requests pop up automatically
+    const pollInterval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        refreshOpenHouseBookings({ silent: true });
+      }
+    }, 25000);
+
+    // Real-time listener as instant bonus if Supabase Realtime Replication is active
+    let channel = null;
     if (supabase) {
       try {
-        const channel = supabase
+        channel = supabase
           .channel('open_house_realtime_configs')
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'agents' },
             () => {
-              loadOpenHouseData();
+              refreshOpenHouseBookings({ silent: true });
             }
           )
           .subscribe();
-
-        return () => {
-          supabase.removeChannel(channel);
-        };
       } catch (subErr) {
         console.debug('Supabase realtime subscription fallback:', subErr);
       }
     }
-  }, []);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      clearInterval(pollInterval);
+      if (channel && supabase) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [loadOpenHouseData, refreshOpenHouseBookings]);
 
   // Sync Listings from Sisu
   const syncSisuListings = async () => {
@@ -346,7 +463,12 @@ export const OpenHouseProvider = ({ children }) => {
 
   // Submit a new Open House booking request
   const createBooking = async ({ listingId, date, startTime, endTime, notes }) => {
-    const overlapResult = checkOverlap(listingId, date, startTime, endTime);
+    const cloudBookings = await fetchLatestCloudBookings();
+    const currentBaseBookings = cloudBookings !== null
+      ? mergeBookingsLists(cloudBookings, bookings)
+      : bookings;
+
+    const overlapResult = checkOverlapAgainstList(currentBaseBookings, listingId, date, startTime, endTime);
     if (overlapResult.hasConflict) {
       const conflictMsg = overlapResult.conflict.reason || 
         `Time slot conflict: ${overlapResult.conflict.agentName} has already reserved ${overlapResult.conflict.startTime} - ${overlapResult.conflict.endTime} for this listing.`;
@@ -376,6 +498,7 @@ export const OpenHouseProvider = ({ children }) => {
       '(915) 555-0130'
     );
 
+    const nowIso = new Date().toISOString();
     const newBooking = {
       id: `oh-book-${Date.now()}`,
       listing_id: listingId,
@@ -394,22 +517,23 @@ export const OpenHouseProvider = ({ children }) => {
       fub_event_id: null,
       notes: notes || '',
       rejection_reason: null,
-      requested_at: new Date().toISOString(),
+      requested_at: nowIso,
       reviewed_at: null,
       reviewed_by: null,
-      created_at: new Date().toISOString()
+      created_at: nowIso
     };
 
-    // Update state and persist immediately to localStorage and Supabase cloud system config
-    const updatedBookings = [newBooking, ...bookings];
-    persistBookings(updatedBookings);
+    // Merge against fresh cloud bookings and await Supabase persistence so requests are never lost
+    await mutateAndPersistBookings(baseList => [newBooking, ...baseList.filter(b => b.id !== newBooking.id)]);
 
     return newBooking;
   };
 
   // Approve a booking (updates status, sends LinqApp text, awards XP)
   const approveBooking = async (bookingId, reviewerName = 'Listing Coordinator') => {
-    const booking = bookings.find(b => b.id === bookingId);
+    const cloudBookings = await fetchLatestCloudBookings();
+    const latestList = cloudBookings !== null ? mergeBookingsLists(cloudBookings, bookings) : bookings;
+    const booking = latestList.find(b => b.id === bookingId);
     if (!booking) throw new Error('Booking not found');
 
     const listing = listings.find(l => l.id === booking.listing_id || l.sisu_listing_id === booking.listing_id);
@@ -433,20 +557,19 @@ export const OpenHouseProvider = ({ children }) => {
       }
 
       const reviewedAt = new Date().toISOString();
-      const updatedBookings = bookings.map(b => {
-        if (b.id === bookingId) {
-          return {
-            ...b,
-            status: 'approved',
-            fub_event_id: fubEventId,
-            reviewed_at: reviewedAt,
-            reviewed_by: reviewerName
-          };
-        }
-        return b;
-      });
-
-      persistBookings(updatedBookings);
+      await mutateAndPersistBookings(baseList =>
+        baseList.map(b =>
+          b.id === bookingId
+            ? {
+                ...b,
+                status: 'approved',
+                fub_event_id: fubEventId,
+                reviewed_at: reviewedAt,
+                reviewed_by: reviewerName
+              }
+            : b
+        )
+      );
 
       // Award XP to agent for hosting open house if available
       if (awardAgentXp && booking.agent_id) {
@@ -464,11 +587,22 @@ export const OpenHouseProvider = ({ children }) => {
       return { success: true, fubEventId };
     } catch (err) {
       console.error('Error approving booking:', err);
-      // Fallback local update
       const reviewedAt = new Date().toISOString();
-      const updatedBookings = bookings.map(b => b.id === bookingId ? { ...b, status: 'approved', fub_event_id: `fub-${Date.now()}`, reviewed_at: reviewedAt, reviewed_by: reviewerName } : b);
-      persistBookings(updatedBookings);
-      return { success: true, fubEventId: `fub-${Date.now()}` };
+      const fallbackFubId = `fub-${Date.now()}`;
+      await mutateAndPersistBookings(baseList =>
+        baseList.map(b =>
+          b.id === bookingId
+            ? {
+                ...b,
+                status: 'approved',
+                fub_event_id: fallbackFubId,
+                reviewed_at: reviewedAt,
+                reviewed_by: reviewerName
+              }
+            : b
+        )
+      );
+      return { success: true, fubEventId: fallbackFubId };
     }
   };
 
@@ -486,20 +620,19 @@ export const OpenHouseProvider = ({ children }) => {
       });
 
       const reviewedAt = new Date().toISOString();
-      const updatedBookings = bookings.map(b => {
-        if (b.id === bookingId) {
-          return {
-            ...b,
-            status: 'rejected',
-            rejection_reason: reason,
-            reviewed_at: reviewedAt,
-            reviewed_by: reviewerName
-          };
-        }
-        return b;
-      });
-
-      persistBookings(updatedBookings);
+      await mutateAndPersistBookings(baseList =>
+        baseList.map(b =>
+          b.id === bookingId
+            ? {
+                ...b,
+                status: 'rejected',
+                rejection_reason: reason,
+                reviewed_at: reviewedAt,
+                reviewed_by: reviewerName
+              }
+            : b
+        )
+      );
 
       return { success: true };
     } catch (err) {
@@ -510,7 +643,9 @@ export const OpenHouseProvider = ({ children }) => {
 
   // Cancel a booking (can be called by coordinator, admin, or agent for schedule adjustments)
   const cancelBooking = async (bookingId, reason = 'Schedule adjustment', cancelledBy = 'Coordinator / Agent') => {
-    const booking = bookings.find(b => b.id === bookingId);
+    const cloudBookings = await fetchLatestCloudBookings();
+    const latestList = cloudBookings !== null ? mergeBookingsLists(cloudBookings, bookings) : bookings;
+    const booking = latestList.find(b => b.id === bookingId);
     const listing = booking ? listings.find(l => l.id === booking.listing_id || l.sisu_listing_id === booking.listing_id) : null;
 
     try {
@@ -530,20 +665,19 @@ export const OpenHouseProvider = ({ children }) => {
     }
 
     const cancelledAt = new Date().toISOString();
-    const updatedBookings = bookings.map(b => {
-      if (b.id === bookingId) {
-        return {
-          ...b,
-          status: 'cancelled',
-          cancellation_reason: reason,
-          cancelled_at: cancelledAt,
-          cancelled_by: cancelledBy
-        };
-      }
-      return b;
-    });
-
-    persistBookings(updatedBookings);
+    await mutateAndPersistBookings(baseList =>
+      baseList.map(b =>
+        b.id === bookingId
+          ? {
+              ...b,
+              status: 'cancelled',
+              cancellation_reason: reason,
+              cancelled_at: cancelledAt,
+              cancelled_by: cancelledBy
+            }
+          : b
+      )
+    );
     return { success: true };
   };
 
@@ -741,6 +875,7 @@ export const OpenHouseProvider = ({ children }) => {
         pendingApprovals,
         approvedBookings,
         isSyncing,
+        isRefreshingBookings,
         lastSyncedAt,
         weeklyReportConfig,
         checkOverlap,
@@ -755,7 +890,8 @@ export const OpenHouseProvider = ({ children }) => {
         updateListing,
         addListing,
         deleteListing,
-        loadOpenHouseData
+        loadOpenHouseData,
+        refreshOpenHouseBookings
       }}
     >
       {children}

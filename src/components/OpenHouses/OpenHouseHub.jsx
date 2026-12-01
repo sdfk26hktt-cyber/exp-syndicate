@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   Home, 
@@ -35,6 +35,7 @@ const OpenHouseHub = () => {
     createBooking, 
     cancelBooking,
     syncSisuListings, 
+    refreshOpenHouseBookings,
     isSyncing,
     lastSyncedAt 
   } = useOpenHouse();
@@ -43,6 +44,12 @@ const OpenHouseHub = () => {
   const { currentAgentData } = useAgent();
 
   const [activeTab, setActiveTab] = useState('listings'); // 'listings' | 'my-bookings'
+
+  useEffect(() => {
+    if (typeof refreshOpenHouseBookings === 'function') {
+      refreshOpenHouseBookings({ silent: true });
+    }
+  }, [activeTab, refreshOpenHouseBookings]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedListingForBooking, setSelectedListingForBooking] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
