@@ -27,11 +27,25 @@ const customStorageAdapter = {
   }
 };
 
+const fetchWithTimeout = (url, options = {}) => {
+  if (options.signal) {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
+  return fetch(url, { ...options, signal: controller.signal }).finally(() => {
+    clearTimeout(timeoutId);
+  });
+};
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
     detectSessionInUrl: true,
     storage: customStorageAdapter
+  },
+  global: {
+    fetch: fetchWithTimeout
   }
 })

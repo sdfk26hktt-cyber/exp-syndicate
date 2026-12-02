@@ -77,8 +77,11 @@ const AdminDashboard = () => {
     ];
 
     try {
-      // 1. Fetch from live agents table where status = 'admin' or role = 'Administrator'
-      const { data: dbAgents, error: agentErr } = await supabase.from('agents').select('*');
+      // 1. Fetch lightweight columns from live agents table excluding __SYSTEM_ config blobs
+      const { data: dbAgents, error: agentErr } = await supabase
+        .from('agents')
+        .select('id, name, status, profile')
+        .not('id', 'like', '__SYSTEM_%');
       if (!agentErr && Array.isArray(dbAgents)) {
         dbAgents.forEach(agent => {
           const isAgentAdmin = agent.status === 'admin' || agent.profile?.role === 'Administrator' || agent.role === 'admin';
@@ -128,7 +131,9 @@ const AdminDashboard = () => {
   };
 
   React.useEffect(() => {
-    fetchAdmins();
+    if (activeTab === 'pipeline') {
+      fetchAdmins();
+    }
   }, [activeTab]);
 
   const saveAdminUser = async (email, name, password, phone = '') => {

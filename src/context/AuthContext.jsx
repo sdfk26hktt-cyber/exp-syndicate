@@ -70,10 +70,10 @@ export const AuthProvider = ({ children }) => {
       // 4. Check agents table status / role
       let foundInAgentsTable = false;
       try {
-        const { data: agentData } = await supabase.from('agents').select('*').ilike('id', email).maybeSingle();
+        const { data: agentData } = await supabase.from('agents').select('id, name, status, profile').ilike('id', email).maybeSingle();
         let matchedAgent = agentData;
         if (!matchedAgent) {
-          const { data: allAgents } = await supabase.from('agents').select('*');
+          const { data: allAgents } = await supabase.from('agents').select('id, name, status, profile').not('id', 'like', '__SYSTEM_%');
           if (allAgents && Array.isArray(allAgents)) {
             matchedAgent = allAgents.find(a => 
               a.id?.toLowerCase().trim() === email || 
@@ -157,10 +157,20 @@ export const AuthProvider = ({ children }) => {
       }
     }
 
+    // Failsafe so UI never hangs indefinitely if backend is restarting
+    const loadingGuard = setTimeout(() => {
+      setLoading(false);
+    }, 10000);
+
     // Check active sessions and sets the user
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      handleSession(session);
-    });
+    supabase.auth.getSession()
+      .then(({ data: { session } }) => {
+        handleSession(session);
+      })
+      .catch((err) => {
+        console.warn('Session check timed out or failed:', err);
+        setLoading(false);
+      });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
@@ -169,7 +179,10 @@ export const AuthProvider = ({ children }) => {
       handleSession(session);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      clearTimeout(loadingGuard);
+      subscription.unsubscribe();
+    };
   }, []);
 
   const checkUserAuthorized = async (safeId) => {
@@ -613,7 +626,28 @@ export const AuthProvider = ({ children }) => {
       stopEmulating, 
       loading 
     }}>
-      {!loading && children}
+      {loading ? (
+        <div style={{
+          minHeight: '100vh',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: '#0C0F24',
+          color: '#ffffff',
+          gap: '1rem',
+          fontFamily: 'system-ui, -apple-system, sans-serif'
+        }}>
+          <img
+            src="/exp-syndicate-logo.png"
+            alt="eXp Syndicate"
+            style={{ width: '64px', height: '64px', objectFit: 'contain', opacity: 0.9 }}
+          />
+          <div style={{ fontSize: '0.95rem', color: 'rgba(255,255,255,0.75)' }}>
+            Connecting to eXp Syndicate Portal...
+          </div>
+        </div>
+      ) : children}
     </AuthContext.Provider>
   );
 };

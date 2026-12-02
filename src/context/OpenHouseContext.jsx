@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
 import { useAgent } from './AgentContext';
@@ -264,10 +264,30 @@ export const OpenHouseProvider = ({ children }) => {
     return checkOverlapAgainstList(bookings, listingId, date, startTime, endTime, excludeBookingId);
   }, [bookings, checkOverlapAgainstList]);
 
-  // Fast lightweight refresh of Open House bookings from Supabase
+  const bookingsRef = useRef(bookings);
+  useEffect(() => {
+    bookingsRef.current = bookings;
+  }, [bookings]);
+
+  const inFlightRefreshRef = useRef(false);
+  const lastSilentRefreshAtRef = useRef(0);
+
+  // Fast lightweight refresh of Open House bookings from Supabase (stable reference, deduplicated & throttled)
   const refreshOpenHouseBookings = useCallback(async ({ silent = false } = {}) => {
-    if (!supabase) return [];
+    if (!supabase) return bookingsRef.current;
+
+    const now = Date.now();
+    if (inFlightRefreshRef.current) {
+      return bookingsRef.current;
+    }
+    if (silent && now - lastSilentRefreshAtRef.current < 15000) {
+      return bookingsRef.current;
+    }
+
+    inFlightRefreshRef.current = true;
+    if (silent) lastSilentRefreshAtRef.current = now;
     if (!silent) setIsRefreshingBookings(true);
+
     try {
       const { data: configRow, error } = await supabase
         .from('agents')
@@ -277,88 +297,62 @@ export const OpenHouseProvider = ({ children }) => {
 
       if (!error && configRow?.profile?.bookings && Array.isArray(configRow.profile.bookings)) {
         const cloudList = configRow.profile.bookings;
-        setBookings(cloudList);
-        try {
-          localStorage.setItem('syndicate_open_house_bookings', JSON.stringify(cloudList));
-        } catch (e) {
-          console.debug(e);
+        const serializedCloud = JSON.stringify(cloudList);
+        const serializedCurrent = JSON.stringify(bookingsRef.current);
+        if (serializedCloud !== serializedCurrent) {
+          bookingsRef.current = cloudList;
+          setBookings(cloudList);
+          try {
+            localStorage.setItem('syndicate_open_house_bookings', serializedCloud);
+          } catch (e) {
+            console.debug(e);
+          }
         }
         return cloudList;
       }
     } catch (err) {
       console.debug('Could not refresh open house bookings:', err);
     } finally {
+      inFlightRefreshRef.current = false;
       if (!silent) setIsRefreshingBookings(false);
     }
-    return bookings;
-  }, [bookings]);
+    return bookingsRef.current;
+  }, []);
 
   // Load bookings and listings from Supabase
   const loadOpenHouseData = useCallback(async () => {
     if (!supabase) return;
 
     try {
-      // 1. Listings - Load from Supabase system config (__SYSTEM_CONFIG_LISTINGS__)
-      try {
-        const { data: configRow } = await supabase
-          .from('agents')
-          .select('*')
-          .eq('id', '__SYSTEM_CONFIG_LISTINGS__')
-          .maybeSingle();
+      const [listingsRes, bookingsRes] = await Promise.all([
+        supabase.from('agents').select('profile').eq('id', '__SYSTEM_CONFIG_LISTINGS__').maybeSingle(),
+        supabase.from('agents').select('profile').eq('id', '__SYSTEM_CONFIG_OPEN_HOUSES__').maybeSingle()
+      ]);
 
-        if (configRow?.profile?.listings && Array.isArray(configRow.profile.listings) && configRow.profile.listings.length > 0) {
-          setListings(configRow.profile.listings);
-          try {
-            localStorage.setItem('syndicate_open_house_listings', JSON.stringify(configRow.profile.listings));
-          } catch (e) {
-            console.debug(e);
-          }
-          if (configRow.profile.last_synced_at) {
-            setLastSyncedAt(configRow.profile.last_synced_at);
-            try { localStorage.setItem('syndicate_open_house_last_synced', configRow.profile.last_synced_at); } catch (e) { console.debug(e); }
-          }
+      const listingsRow = listingsRes?.data;
+      if (listingsRow?.profile?.listings && Array.isArray(listingsRow.profile.listings) && listingsRow.profile.listings.length > 0) {
+        setListings(listingsRow.profile.listings);
+        try {
+          localStorage.setItem('syndicate_open_house_listings', JSON.stringify(listingsRow.profile.listings));
+        } catch (e) {
+          console.debug(e);
         }
-      } catch (listErr) {
-        console.debug('Cloud listing config load fallback:', listErr);
+        if (listingsRow.profile.last_synced_at) {
+          setLastSyncedAt(listingsRow.profile.last_synced_at);
+          try { localStorage.setItem('syndicate_open_house_last_synced', listingsRow.profile.last_synced_at); } catch (e) { console.debug(e); }
+        }
       }
 
-      // 2. Bookings - Load from Supabase system config (__SYSTEM_CONFIG_OPEN_HOUSES__), isolated from training calendar events
-      try {
-        const { data: configRow } = await supabase
-          .from('agents')
-          .select('*')
-          .eq('id', '__SYSTEM_CONFIG_OPEN_HOUSES__')
-          .maybeSingle();
-
-        if (configRow?.profile?.bookings && Array.isArray(configRow.profile.bookings)) {
-          setBookings(configRow.profile.bookings);
-          try {
-            localStorage.setItem('syndicate_open_house_bookings', JSON.stringify(configRow.profile.bookings));
-          } catch (e) {
-            console.debug(e);
-          }
+      const bookingsRow = bookingsRes?.data;
+      if (bookingsRow?.profile?.bookings && Array.isArray(bookingsRow.profile.bookings)) {
+        bookingsRef.current = bookingsRow.profile.bookings;
+        lastSilentRefreshAtRef.current = Date.now();
+        setBookings(bookingsRow.profile.bookings);
+        try {
+          localStorage.setItem('syndicate_open_house_bookings', JSON.stringify(bookingsRow.profile.bookings));
+        } catch (e) {
+          console.debug(e);
         }
-      } catch (evtQueryErr) {
-        console.warn('Could not query open house bookings from system config:', evtQueryErr);
-      }
-
-      // 3. Settings fallback
-      try {
-        const { data: dbSettings } = await supabase
-          .from('open_house_settings')
-          .select('*')
-          .eq('id', 'default')
-          .maybeSingle();
-
-        if (dbSettings) {
-          setWeeklyReportConfig(prev => {
-            const nextCfg = { ...prev, ...dbSettings };
-            try { localStorage.setItem('syndicate_open_house_config', JSON.stringify(nextCfg)); } catch (e) { console.debug(e); }
-            return nextCfg;
-          });
-        }
-      } catch (cfgErr) {
-        console.debug('Using local weekly report configuration', cfgErr);
       }
     } catch (err) {
       console.warn('Could not load Open House data from Supabase, using cached state:', err);
@@ -368,7 +362,7 @@ export const OpenHouseProvider = ({ children }) => {
   useEffect(() => {
     loadOpenHouseData();
 
-    // Refresh bookings whenever browser tab or PWA regains focus / visibility
+    // Refresh bookings whenever browser tab or PWA regains focus / visibility (throttled to >=15s)
     const handleVisibilityOrFocus = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         refreshOpenHouseBookings({ silent: true });
@@ -378,39 +372,17 @@ export const OpenHouseProvider = ({ children }) => {
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
-    // Lightweight 25-second background sync while tab is visible so new requests pop up automatically
+    // Gentle 60-second background sync ONLY while tab is visible
     const pollInterval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         refreshOpenHouseBookings({ silent: true });
       }
-    }, 25000);
-
-    // Real-time listener as instant bonus if Supabase Realtime Replication is active
-    let channel = null;
-    if (supabase) {
-      try {
-        channel = supabase
-          .channel('open_house_realtime_configs')
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'agents' },
-            () => {
-              refreshOpenHouseBookings({ silent: true });
-            }
-          )
-          .subscribe();
-      } catch (subErr) {
-        console.debug('Supabase realtime subscription fallback:', subErr);
-      }
-    }
+    }, 60000);
 
     return () => {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       clearInterval(pollInterval);
-      if (channel && supabase) {
-        supabase.removeChannel(channel);
-      }
     };
   }, [loadOpenHouseData, refreshOpenHouseBookings]);
 

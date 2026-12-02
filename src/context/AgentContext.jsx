@@ -60,7 +60,10 @@ export const AgentProvider = ({ children }) => {
   };
 
   const loadAgents = async () => {
-    const { data, error } = await supabase.from('agents').select('*');
+    const { data, error } = await supabase
+      .from('agents')
+      .select('*')
+      .not('id', 'like', '__SYSTEM_%');
     if (!error && data) {
       const realAgents = data.filter(a => !a.id?.startsWith('__SYSTEM_') && a.status !== 'system');
       setAgents(realAgents);
@@ -104,7 +107,7 @@ export const AgentProvider = ({ children }) => {
 
   const loadXpEvents = async () => {
     try {
-      const { data, error } = await supabase.from('xp_events').select('*').order('created_at', { ascending: false });
+      const { data, error } = await supabase.from('xp_events').select('*').order('created_at', { ascending: false }).limit(250);
       if (!error && data) {
         setXpEvents(data);
         localStorage.setItem('mockXpEvents', JSON.stringify(data));
