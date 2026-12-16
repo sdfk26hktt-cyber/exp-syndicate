@@ -24,15 +24,26 @@ const Sidebar = () => {
       <nav style={styles.nav}>
         <ul style={styles.navList}>
           {currentUser?.role === 'admin' ? (
-            <li>
-              <NavLink 
-                to="/admin" 
-                style={({ isActive }) => isActive ? { ...styles.navLink, ...styles.navLinkActive } : styles.navLink}
-              >
-                <Shield size={20} />
-                <span>Admin Panel</span>
-              </NavLink>
-            </li>
+            <>
+              <li>
+                <NavLink 
+                  to="/admin" 
+                  style={({ isActive }) => isActive ? { ...styles.navLink, ...styles.navLinkActive } : styles.navLink}
+                >
+                  <Shield size={20} />
+                  <span>Admin Panel</span>
+                </NavLink>
+              </li>
+              <li>
+                <NavLink 
+                  to="/open-houses" 
+                  style={({ isActive }) => isActive ? { ...styles.navLink, ...styles.navLinkActive } : styles.navLink}
+                >
+                  <Building size={20} />
+                  <span>Open Houses</span>
+                </NavLink>
+              </li>
+            </>
           ) : currentUser?.role === 'guest' ? (
             <>
               <li>

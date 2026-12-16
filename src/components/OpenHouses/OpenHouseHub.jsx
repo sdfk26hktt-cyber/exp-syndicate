@@ -25,6 +25,8 @@ import {
 import { useOpenHouse } from '../../context/OpenHouseContext';
 import { useAuth } from '../../context/AuthContext';
 import { useAgent } from '../../context/AgentContext';
+import ListingDetailModal from './ListingDetailModal';
+import { FALLBACK_LISTING_IMAGE } from '../../utils/listingMedia';
 
 const OpenHouseHub = () => {
   const { 
@@ -37,10 +39,17 @@ const OpenHouseHub = () => {
     syncSisuListings, 
     refreshOpenHouseBookings,
     isSyncing,
+    isLoadingListings,
+    listingsError,
+    clearListingsError,
+    flexmlsState,
+    refreshFlexmlsListings,
+    connectFlexmlsAccount,
+    disconnectFlexmlsAccount,
     lastSyncedAt 
   } = useOpenHouse();
 
-  const { currentUser } = useAuth();
+  const { currentUser, originalAdminUser } = useAuth();
   const { currentAgentData } = useAgent();
 
   const [activeTab, setActiveTab] = useState('listings'); // 'listings' | 'my-bookings'
@@ -52,6 +61,7 @@ const OpenHouseHub = () => {
   }, [activeTab, refreshOpenHouseBookings]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedListingForBooking, setSelectedListingForBooking] = useState(null);
+  const [selectedListingForDetail, setSelectedListingForDetail] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Form State
@@ -157,11 +167,22 @@ const OpenHouseHub = () => {
   // Filter listings by query
   const filteredListings = useMemo(() => {
     return listings.filter(l => {
-      const q = searchQuery.toLowerCase();
+      const q = searchQuery.toLowerCase().trim();
+      if (!q) return true;
       const addr = (l.address || '').toLowerCase();
       const agent = (l.listing_agent_name || '').toLowerCase();
       const price = String(l.price || '');
-      return addr.includes(q) || agent.includes(q) || price.includes(q);
+      const mls = (l.mls_number || l.sisu_listing_id || '').toLowerCase();
+      const subdiv = (l.subdivision || '').toLowerCase();
+      const propType = (l.property_type || '').toLowerCase();
+      return (
+        addr.includes(q) ||
+        agent.includes(q) ||
+        price.includes(q) ||
+        mls.includes(q) ||
+        subdiv.includes(q) ||
+        propType.includes(q)
+      );
     });
   }, [listings, searchQuery]);
 
@@ -204,7 +225,9 @@ const OpenHouseHub = () => {
                 <Sparkles size={14} /> Syndicate Inventory
               </span>
               <span style={{ fontSize: '0.8rem', color: 'rgba(255, 255, 255, 0.7)' }}>
-                Sisu Synced: {new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {flexmlsState?.connected
+                  ? `FlexMLS Live Synced: ${new Date(flexmlsState.syncedAt || lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : `Sisu Synced: ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
               </span>
             </div>
             <h1 style={{ fontSize: '2rem', fontWeight: 800, margin: '0 0 0.5rem 0', letterSpacing: '-0.02em', color: 'white' }}>
@@ -327,9 +350,17 @@ const OpenHouseHub = () => {
               />
             </div>
             <button
-              onClick={() => syncSisuListings()}
-              disabled={isSyncing}
-              title="Refresh inventory from Sisu"
+              onClick={() =>
+                flexmlsState?.connected
+                  ? refreshFlexmlsListings({ forceRefresh: true })
+                  : syncSisuListings()
+              }
+              disabled={isSyncing || isLoadingListings}
+              title={
+                flexmlsState?.connected
+                  ? 'Refresh live listings & photos from FlexMLS'
+                  : 'Refresh inventory from Sisu'
+              }
               style={{
                 padding: '0.6rem',
                 borderRadius: '8px',
@@ -342,7 +373,7 @@ const OpenHouseHub = () => {
                 justifyContent: 'center'
               }}
             >
-              <RefreshCw size={16} className={isSyncing ? 'animate-spin' : ''} />
+              <RefreshCw size={16} className={isSyncing || isLoadingListings ? 'animate-spin' : ''} />
             </button>
           </div>
         )}
@@ -351,11 +382,172 @@ const OpenHouseHub = () => {
       {/* Tab 1: Active Listings Grid */}
       {activeTab === 'listings' && (
         <div>
-          {filteredListings.length === 0 ? (
-            <div className="card text-center py-12" style={{ color: 'var(--color-text-muted)' }}>
+          {currentUser && currentUser.role !== 'guest' && !originalAdminUser && (
+            <div
+              style={{
+                marginBottom: '1.25rem',
+                padding: '0.85rem 1.15rem',
+                borderRadius: '12px',
+                backgroundColor: flexmlsState.connected
+                  ? 'rgba(16, 185, 129, 0.08)'
+                  : 'rgba(0, 161, 224, 0.08)',
+                border: `1px solid ${
+                  flexmlsState.connected
+                    ? 'rgba(16, 185, 129, 0.3)'
+                    : 'rgba(0, 161, 224, 0.3)'
+                }`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.85rem'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.88rem', color: 'var(--color-text-main)' }}>
+                {flexmlsState.connected ? (
+                  <CheckCircle size={18} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
+                ) : (
+                  <Sparkles size={18} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+                )}
+                <div>
+                  <strong style={{ color: 'var(--color-dark-navy)' }}>
+                    {flexmlsState.connected
+                      ? 'FlexMLS Live Feed Connected'
+                      : 'Connect Your FlexMLS Account for Live MLS Listings & Photos'}
+                  </strong>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                    {flexmlsState.connected
+                      ? `Streaming live active MLS status and high-resolution photo galleries for ${currentUser?.email || 'your account'}.`
+                      : 'Sign in once with your personal FlexMLS credentials to view real-time MLS status and accurate property photos.'}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                {flexmlsState.connected ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => refreshFlexmlsListings({ forceRefresh: true })}
+                      disabled={isLoadingListings}
+                      className="btn-outline"
+                      style={{ padding: '0.45rem 0.85rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                    >
+                      <RefreshCw size={14} className={isLoadingListings ? 'animate-spin' : ''} />
+                      Sync Live MLS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => disconnectFlexmlsAccount()}
+                      className="btn-outline"
+                      style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem', color: 'var(--color-text-muted)' }}
+                    >
+                      Disconnect
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => connectFlexmlsAccount('/open-houses')}
+                    disabled={flexmlsState.isConnecting}
+                    className="btn-primary"
+                    style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', fontWeight: 700 }}
+                  >
+                    {flexmlsState.isConnecting ? 'Redirecting to FlexMLS...' : 'Connect My FlexMLS'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {listingsError && (
+            <div
+              role="alert"
+              style={{
+                marginBottom: '1.25rem',
+                padding: '0.85rem 1.1rem',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: '#92400e',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                fontSize: '0.88rem'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                <span>{listingsError}</span>
+              </div>
+              {typeof clearListingsError === 'function' && (
+                <button
+                  type="button"
+                  onClick={clearListingsError}
+                  aria-label="Dismiss listing notice"
+                  style={{ color: '#92400e', padding: '0.2rem', display: 'flex', alignItems: 'center' }}
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {isLoadingListings ? (
+            <div
+              aria-busy="true"
+              aria-label="Loading active listings"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
+                gap: '1.5rem'
+              }}
+            >
+              {[1, 2, 3, 4, 5, 6].map((idx) => (
+                <div
+                  key={idx}
+                  className="card listing-card"
+                  style={{
+                    padding: 0,
+                    overflow: 'hidden',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    borderRadius: '12px',
+                    border: '1px solid var(--color-border)'
+                  }}
+                >
+                  <div className="skeleton-shimmer" style={{ height: '180px', width: '100%', borderRadius: 0 }} />
+                  <div style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    <div className="skeleton-shimmer" style={{ height: '20px', width: '82%' }} />
+                    <div className="skeleton-shimmer" style={{ height: '16px', width: '65%' }} />
+                    <div className="skeleton-shimmer" style={{ height: '54px', width: '100%' }} />
+                    <div className="skeleton-shimmer" style={{ height: '38px', width: '100%' }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : filteredListings.length === 0 ? (
+            <div className="card text-center" style={{ color: 'var(--color-text-muted)', padding: '3rem 1.5rem', textAlign: 'center' }}>
               <Building size={48} style={{ margin: '0 auto 1rem', opacity: 0.4 }} />
-              <h3>No listings found matching your search.</h3>
-              <p>Try clearing your search query or refreshing from Sisu.</p>
+              <h3 style={{ marginTop: 0 }}>
+                {searchQuery ? 'No active listings match your current filters.' : 'No active listings available right now.'}
+              </h3>
+              <p style={{ marginBottom: searchQuery ? '1.25rem' : 0 }}>
+                {searchQuery
+                  ? 'Try adjusting or clearing your search query to view all active inventory.'
+                  : 'Check back soon or refresh the inventory feed.'}
+              </p>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="btn-outline"
+                  style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}
+                >
+                  Clear Search Filter
+                </button>
+              )}
             </div>
           ) : (
             <div style={{ 
@@ -382,15 +574,27 @@ const OpenHouseHub = () => {
                       transition: 'transform 0.2s ease, box-shadow 0.2s ease'
                     }}
                   >
-                    {/* Listing Image */}
-                    <div style={{ position: 'relative', height: '180px', width: '100%', backgroundColor: '#1a202c' }}>
+                    {/* Listing Image (click to view full details & photo gallery) */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedListingForDetail(listing)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedListingForDetail(listing);
+                        }
+                      }}
+                      title="Click to view full property details and photo gallery"
+                      style={{ position: 'relative', height: '180px', width: '100%', backgroundColor: '#1a202c', cursor: 'pointer' }}
+                    >
                       <img 
-                        src={listing.cover_image || 'https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=800&q=80'} 
+                        src={listing.cover_image || FALLBACK_LISTING_IMAGE} 
                         alt={listing.address}
                         style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                         onError={(e) => {
                           e.target.onerror = null;
-                          e.target.src = 'https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=800&q=80';
+                          e.target.src = FALLBACK_LISTING_IMAGE;
                         }}
                       />
                       <div style={{
@@ -408,6 +612,25 @@ const OpenHouseHub = () => {
                       }}>
                         {listing.sisu_listing_id || 'ACTIVE'}
                       </div>
+
+                      {listing.status_badge && (
+                        <div style={{
+                          position: 'absolute',
+                          top: '0.75rem',
+                          right: '0.75rem',
+                          backgroundColor: String(listing.status_badge).toLowerCase().includes('pending')
+                            ? 'rgba(245, 158, 11, 0.9)'
+                            : 'rgba(16, 185, 129, 0.9)',
+                          color: 'white',
+                          padding: '0.25rem 0.55rem',
+                          borderRadius: '6px',
+                          fontSize: '0.7rem',
+                          fontWeight: 700,
+                          textTransform: 'uppercase'
+                        }}>
+                          {listing.status_badge}
+                        </div>
+                      )}
 
                       <div style={{
                         position: 'absolute',
@@ -428,7 +651,10 @@ const OpenHouseHub = () => {
                     <div style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', flexGrow: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', marginBottom: '0.5rem' }}>
                         <MapPin size={16} style={{ color: 'var(--color-primary)', flexShrink: 0, marginTop: '3px' }} />
-                        <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--color-dark-navy)', lineHeight: 1.3 }}>
+                        <h3
+                          onClick={() => setSelectedListingForDetail(listing)}
+                          style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--color-dark-navy)', lineHeight: 1.3, cursor: 'pointer' }}
+                        >
                           {listing.address}
                         </h3>
                       </div>
@@ -437,6 +663,7 @@ const OpenHouseHub = () => {
                         <span>🛏️ {listing.bedrooms !== undefined && listing.bedrooms !== null ? listing.bedrooms : 3} Beds</span>
                         <span>🛁 {listing.bathrooms !== undefined && listing.bathrooms !== null ? listing.bathrooms : 2} Baths</span>
                         <span>📐 {listing.sqft ? `${Number(listing.sqft).toLocaleString()} sqft` : 'N/A'}</span>
+                        {listing.property_type && <span>🏠 {listing.property_type}</span>}
                       </div>
 
                       <div style={{
@@ -1053,6 +1280,14 @@ const OpenHouseHub = () => {
         </div>,
         document.body
       )}
+
+      {/* Property Detail & Photo Gallery Modal */}
+      <ListingDetailModal
+        isOpen={Boolean(selectedListingForDetail)}
+        onClose={() => setSelectedListingForDetail(null)}
+        listing={selectedListingForDetail}
+        onBookOpenHouse={(targetListing) => openBookingModal(targetListing)}
+      />
     </div>
   );
 };

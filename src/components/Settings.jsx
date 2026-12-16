@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useAgent } from '../context/AgentContext';
+import { useOpenHouse } from '../context/OpenHouseContext';
 import { 
   Settings as SettingsIcon, 
   Save, 
@@ -18,12 +19,22 @@ import {
   CheckCircle2,
   Mail,
   Edit3,
-  GraduationCap
+  GraduationCap,
+  Building,
+  RefreshCw
 } from 'lucide-react';
 
 const Settings = () => {
-  const { currentUser, updatePassword, updateUserEmail } = useAuth();
+  const { currentUser, originalAdminUser, updatePassword, updateUserEmail } = useAuth();
   const { adminSettings, updateAdminSettings, currentAgentData, updateAgentProfile } = useAgent();
+  const {
+    flexmlsState,
+    listingsError,
+    isLoadingListings,
+    connectFlexmlsAccount,
+    disconnectFlexmlsAccount,
+    refreshFlexmlsListings
+  } = useOpenHouse();
   
   // Local state for Agent Profile & Contact Info
   const [profileName, setProfileName] = useState('');
@@ -252,6 +263,92 @@ const Settings = () => {
       {saveMessage && (
         <div style={styles.successToast}>
           <CheckCircle2 size={18} /> {saveMessage}
+        </div>
+      )}
+
+      {currentUser && currentUser.role !== 'guest' && !originalAdminUser && (
+        <div
+          className="card mb-6"
+          style={{
+            border: `1px solid ${
+              flexmlsState?.connected ? 'rgba(16, 185, 129, 0.35)' : 'rgba(0, 161, 224, 0.3)'
+            }`,
+            backgroundColor: flexmlsState?.connected
+              ? 'rgba(16, 185, 129, 0.05)'
+              : 'var(--color-surface, #ffffff)'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.85rem' }}>
+              <div
+                style={{
+                  width: '42px',
+                  height: '42px',
+                  borderRadius: '10px',
+                  backgroundColor: flexmlsState?.connected
+                    ? 'rgba(16, 185, 129, 0.14)'
+                    : 'rgba(80, 108, 170, 0.12)',
+                  color: flexmlsState?.connected ? '#059669' : 'var(--color-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0
+                }}
+              >
+                <Building size={22} />
+              </div>
+              <div>
+                <h2 style={{ margin: '0 0 0.2rem 0', fontSize: '1.1rem', color: 'var(--color-dark-navy)' }}>
+                  FlexMLS Live Connection (MCP)
+                </h2>
+                <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--color-text-muted)' }}>
+                  {flexmlsState?.connected
+                    ? `Connected as ${currentUser.email}. Your Open House feed streams live MLS status and accurate high-resolution photos.`
+                    : 'Sign in with your personal FlexMLS credentials to pull live active listings and accurate MLS photos into your Open House feed.'}
+                </p>
+                {listingsError && (
+                  <div style={{ marginTop: '0.5rem', fontSize: '0.82rem', color: '#b45309' }}>
+                    {listingsError}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              {flexmlsState?.connected ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => refreshFlexmlsListings({ forceRefresh: true })}
+                    disabled={isLoadingListings}
+                    className="btn-outline"
+                    style={{ padding: '0.55rem 1rem', fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                  >
+                    <RefreshCw size={15} className={isLoadingListings ? 'animate-spin' : ''} />
+                    {isLoadingListings ? 'Syncing...' : 'Sync Live MLS'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => disconnectFlexmlsAccount()}
+                    className="btn-outline"
+                    style={{ padding: '0.55rem 0.9rem', fontSize: '0.85rem' }}
+                  >
+                    Disconnect
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => connectFlexmlsAccount('/open-houses')}
+                  disabled={flexmlsState?.isConnecting}
+                  className="btn-primary"
+                  style={{ padding: '0.6rem 1.2rem', fontSize: '0.9rem', fontWeight: 700 }}
+                >
+                  {flexmlsState?.isConnecting ? 'Redirecting to FlexMLS...' : 'Connect My FlexMLS'}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

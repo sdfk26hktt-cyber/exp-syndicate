@@ -14,21 +14,57 @@ export const useOpenHouse = () => {
 };
 
 import { INITIAL_SEED_LISTINGS } from '../utils/seedListings';
+import { FALLBACK_LISTING_IMAGE } from '../utils/listingMedia';
 import { bookingToEvent, eventToBooking } from '../utils/openHouseEvents';
+import { reconcileOpenHousesWithMls } from '../utils/openHouseReconciliation';
+
+// Strip any legacy Sierra-scraped entries or sierrastatic.com URLs while keeping Sisu/FUB listings intact
+function sanitizeSisuListings(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((item) => item && !String(item.id || '').startsWith('sierra-'))
+    .map((item) => {
+      const cleaned = { ...item };
+      delete cleaned.sierra_url;
+      if (
+        !cleaned.cover_image ||
+        String(cleaned.cover_image).includes('sierrastatic.com') ||
+        String(cleaned.cover_image).includes('ephomesonline.com')
+      ) {
+        cleaned.cover_image = FALLBACK_LISTING_IMAGE;
+      }
+      return cleaned;
+    });
+}
 
 // Real bookings are synced dynamically from Supabase events
 const INITIAL_SEED_BOOKINGS = [];
 
+const EMPTY_FLEXMLS_STATE = {
+  enabled: false,
+  mode: 'disabled',
+  connected: false,
+  isConnecting: false,
+  isLoading: false,
+  error: null,
+  authRequired: false,
+  boundaryReason: null,
+  syncedAt: null,
+  listings: [],
+  openHouses: [],
+  viewerEmail: null
+};
+
 export const OpenHouseProvider = ({ children }) => {
-  const { currentUser } = useAuth();
+  const { currentUser, originalAdminUser } = useAuth();
   const { currentAgentData, awardAgentXp } = useAgent();
   
   const [listings, setListings] = useState(() => {
     try {
       const saved = localStorage.getItem('syndicate_open_house_listings');
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        const parsed = sanitizeSisuListings(JSON.parse(saved));
+        if (parsed.length > 0) return parsed;
       }
     } catch (e) {
       console.debug('OpenHouseContext: using default listings', e);
@@ -51,6 +87,8 @@ export const OpenHouseProvider = ({ children }) => {
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [isRefreshingBookings, setIsRefreshingBookings] = useState(false);
+  const [listingsError, setListingsError] = useState(null);
+  const [rawFlexmlsState, setRawFlexmlsState] = useState(EMPTY_FLEXMLS_STATE);
   const [lastSyncedAt, setLastSyncedAt] = useState(() => {
     try {
       return localStorage.getItem('syndicate_open_house_last_synced') || new Date().toISOString();
@@ -331,11 +369,14 @@ export const OpenHouseProvider = ({ children }) => {
 
       const listingsRow = listingsRes?.data;
       if (listingsRow?.profile?.listings && Array.isArray(listingsRow.profile.listings) && listingsRow.profile.listings.length > 0) {
-        setListings(listingsRow.profile.listings);
-        try {
-          localStorage.setItem('syndicate_open_house_listings', JSON.stringify(listingsRow.profile.listings));
-        } catch (e) {
-          console.debug(e);
+        const cleanCloudListings = sanitizeSisuListings(listingsRow.profile.listings);
+        if (cleanCloudListings.length > 0) {
+          setListings(cleanCloudListings);
+          try {
+            localStorage.setItem('syndicate_open_house_listings', JSON.stringify(cleanCloudListings));
+          } catch (e) {
+            console.debug(e);
+          }
         }
         if (listingsRow.profile.last_synced_at) {
           setLastSyncedAt(listingsRow.profile.last_synced_at);
@@ -398,36 +439,39 @@ export const OpenHouseProvider = ({ children }) => {
       if (res.ok) {
         const data = await res.json();
         if (data.listings && data.listings.length > 0) {
-          persistListings(data.listings);
+          const cleanSynced = sanitizeSisuListings(data.listings);
+          persistListings(cleanSynced);
           const syncedTime = data.syncedAt || new Date().toISOString();
           setLastSyncedAt(syncedTime);
           try { localStorage.setItem('syndicate_open_house_last_synced', syncedTime); } catch (e) { console.debug(e); }
         }
         await loadOpenHouseData();
+        if (rawFlexmlsState?.connected) {
+          await refreshFlexmlsListings({ forceRefresh: true, silent: true });
+        }
         return { 
           success: true, 
           count: data.count || data.listings?.length || 0, 
           sisuCount: data.sisuCount || 0,
-          sierraCount: data.sierraCount || 0,
-          source: data.source || 'live_feed' 
+          source: data.source || 'sisu_fub_live' 
         };
       } else {
         // Client-side fallback if serverless endpoint is offline
         const nowIso = new Date().toISOString();
-        const updated = listings.map(l => ({ ...l, last_synced_at: nowIso }));
+        const updated = sanitizeSisuListings(listings).map(l => ({ ...l, last_synced_at: nowIso }));
         persistListings(updated);
         setLastSyncedAt(nowIso);
         try { localStorage.setItem('syndicate_open_house_last_synced', nowIso); } catch (e) { console.debug(e); }
-        return { success: true, count: listings.length, sisuCount: listings.length, sierraCount: 0, source: 'cached' };
+        return { success: true, count: updated.length, sisuCount: updated.length, source: 'cached' };
       }
     } catch (err) {
       console.warn('Error invoking /api/open-house/sync-sisu, refreshing cached inventory:', err);
       const nowIso = new Date().toISOString();
-      const updated = listings.map(l => ({ ...l, last_synced_at: nowIso }));
+      const updated = sanitizeSisuListings(listings).map(l => ({ ...l, last_synced_at: nowIso }));
       persistListings(updated);
       setLastSyncedAt(nowIso);
       try { localStorage.setItem('syndicate_open_house_last_synced', nowIso); } catch (e) { console.debug(e); }
-      return { success: true, count: listings.length, sisuCount: listings.length, sierraCount: 0, source: 'cached' };
+      return { success: true, count: updated.length, sisuCount: updated.length, source: 'cached' };
     } finally {
       setIsSyncing(false);
     }
@@ -817,9 +861,292 @@ export const OpenHouseProvider = ({ children }) => {
     await persistListings(updatedListings);
   };
 
+  const clearListingsError = useCallback(() => {
+    setListingsError(null);
+  }, []);
+
+  // Isolated read-only FlexMLS MCP fetch (disabled by default; strictly per-user in memory only)
+  const refreshFlexmlsListings = useCallback(
+    async ({ scenario = 'active', forceRefresh = false, silent = false } = {}) => {
+      const callerEmail = (currentUser?.email || '').toLowerCase().trim();
+      if (!currentUser || !callerEmail || currentUser.role === 'guest' || originalAdminUser) {
+        setRawFlexmlsState(EMPTY_FLEXMLS_STATE);
+        return { enabled: false, mode: 'disabled', connected: false, listings: [] };
+      }
+
+      setRawFlexmlsState((prev) => ({
+        ...(prev.viewerEmail === callerEmail ? prev : EMPTY_FLEXMLS_STATE),
+        viewerEmail: callerEmail,
+        isLoading: !silent || Boolean(prev.connected),
+        error: null
+      }));
+
+      try {
+        let accessToken = '';
+        if (supabase?.auth?.getSession) {
+          const { data } = await supabase.auth.getSession();
+          accessToken = data?.session?.access_token || '';
+        }
+
+        const params = new URLSearchParams();
+        if (scenario && scenario !== 'active') params.set('scenario', scenario);
+        if (forceRefresh) params.set('refresh', '1');
+        const qs = params.toString() ? `?${params.toString()}` : '';
+
+        const res = await fetch(`/api/flexmls/listings${qs}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: {
+            Accept: 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            'X-Client-User-Email': callerEmail,
+            'X-Emulated-Session': String(Boolean(originalAdminUser))
+          }
+        });
+
+        const payload = await res.json().catch(() => ({}));
+
+        if (!res.ok) {
+          const message = payload.error || `FlexMLS adapter returned status ${res.status}.`;
+          if (!silent) setListingsError(message);
+          setRawFlexmlsState({
+            ...EMPTY_FLEXMLS_STATE,
+            enabled: Boolean(payload.enabled),
+            mode: payload.mode || 'error',
+            isLoading: false,
+            error: message,
+            authRequired: Boolean(payload.authRequired),
+            boundaryReason: payload.boundaryReason || null,
+            viewerEmail: callerEmail
+          });
+          return { enabled: false, error: message, listings: [] };
+        }
+
+        if (!payload.enabled || payload.mode === 'disabled') {
+          setRawFlexmlsState(EMPTY_FLEXMLS_STATE);
+          return payload;
+        }
+
+        const safeOwner = String(payload.viewerEmail || callerEmail).toLowerCase().trim();
+        if (safeOwner !== callerEmail) {
+          setRawFlexmlsState(EMPTY_FLEXMLS_STATE);
+          return { enabled: false, listings: [] };
+        }
+
+        if (!silent && payload.error) {
+          setListingsError(payload.error);
+        } else if (payload.diagnosticHint) {
+          setListingsError(payload.diagnosticHint);
+        } else if (payload.connected) {
+          setListingsError(null);
+        }
+
+        setRawFlexmlsState({
+          enabled: true,
+          mode: payload.mode || 'live',
+          connected: Boolean(payload.connected) && !payload.authRequired,
+          isConnecting: false,
+          isLoading: false,
+          error: null,
+          authRequired: Boolean(payload.authRequired),
+          boundaryReason: payload.boundaryReason || null,
+          syncedAt: payload.syncedAt || new Date().toISOString(),
+          listings: Array.isArray(payload.listings) ? payload.listings : [],
+          openHouses: Array.isArray(payload.openHouses) ? payload.openHouses : [],
+          viewerEmail: callerEmail
+        });
+        return payload;
+      } catch (err) {
+        const msg = err?.message || 'Unable to reach FlexMLS listing service.';
+        if (!silent) setListingsError(msg);
+        setRawFlexmlsState({
+          ...EMPTY_FLEXMLS_STATE,
+          isLoading: false,
+          error: msg,
+          viewerEmail: callerEmail
+        });
+        return { enabled: false, error: msg, listings: [] };
+      }
+    },
+    [currentUser, originalAdminUser]
+  );
+
+  // Start per-member OAuth 2.1 + PKCE sign-in flow with FlexMLS
+  const connectFlexmlsAccount = useCallback(
+    async (returnPath = window.location.pathname) => {
+      const callerEmail = (currentUser?.email || '').toLowerCase().trim();
+      if (!currentUser || !callerEmail || currentUser.role === 'guest' || originalAdminUser) {
+        setListingsError('Sign in with your Syndicate agent account (not emulated) to connect FlexMLS.');
+        return { success: false };
+      }
+
+      setRawFlexmlsState((prev) => ({ ...prev, isConnecting: true, error: null }));
+      setListingsError(null);
+
+      try {
+        let accessToken = '';
+        if (supabase?.auth?.getSession) {
+          const { data } = await supabase.auth.getSession();
+          accessToken = data?.session?.access_token || '';
+        }
+
+        const res = await fetch('/api/flexmls/oauth/start', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            'X-Client-User-Email': callerEmail,
+            'X-Emulated-Session': String(Boolean(originalAdminUser))
+          },
+          body: JSON.stringify({ returnPath })
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.authorizeUrl) {
+          const errMsg = data.error || `Unable to start FlexMLS sign-in (HTTP ${res.status}).`;
+          setListingsError(errMsg);
+          setRawFlexmlsState((prev) => ({ ...prev, isConnecting: false, error: errMsg }));
+          return { success: false, error: errMsg };
+        }
+
+        window.location.assign(data.authorizeUrl);
+        return { success: true, authorizeUrl: data.authorizeUrl };
+      } catch (err) {
+        const errMsg = err?.message || 'Network error starting FlexMLS authorization.';
+        setListingsError(errMsg);
+        setRawFlexmlsState((prev) => ({ ...prev, isConnecting: false, error: errMsg }));
+        return { success: false, error: errMsg };
+      }
+    },
+    [currentUser, originalAdminUser]
+  );
+
+  const disconnectFlexmlsAccount = useCallback(async () => {
+    const callerEmail = (currentUser?.email || '').toLowerCase().trim();
+    try {
+      let accessToken = '';
+      if (supabase?.auth?.getSession) {
+        const { data } = await supabase.auth.getSession();
+        accessToken = data?.session?.access_token || '';
+      }
+      await fetch('/api/flexmls/oauth/disconnect', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          ...(callerEmail ? { 'X-Client-User-Email': callerEmail } : {})
+        }
+      });
+    } catch {
+      // ignore network error; local state still drops immediately
+    }
+
+    setRawFlexmlsState((prev) =>
+      prev.enabled
+        ? {
+            ...EMPTY_FLEXMLS_STATE,
+            enabled: true,
+            mode: 'live',
+            connected: false,
+            authRequired: true,
+            viewerEmail: callerEmail
+          }
+        : EMPTY_FLEXMLS_STATE
+    );
+  }, [currentUser]);
+
+  // Check per-member FlexMLS status on session load & handle OAuth callback query flags
+  useEffect(() => {
+    const callerEmail = (currentUser?.email || '').toLowerCase().trim();
+    if (!currentUser || !callerEmail || currentUser.role === 'guest' || originalAdminUser) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    let forceAfterOAuth = false;
+
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      const oauthErr = url.searchParams.get('flexmls_error');
+      const oauthConnected = url.searchParams.get('flexmls');
+
+      if (oauthErr || oauthConnected) {
+        url.searchParams.delete('flexmls_error');
+        url.searchParams.delete('flexmls');
+        window.history.replaceState({}, '', url.pathname + (url.search || '') + url.hash);
+      }
+
+      if (oauthErr) {
+        Promise.resolve().then(() => {
+          if (!cancelled) setListingsError(oauthErr);
+        });
+      } else if (oauthConnected === 'connected') {
+        forceAfterOAuth = true;
+      }
+    }
+
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        refreshFlexmlsListings({
+          silent: !forceAfterOAuth,
+          forceRefresh: forceAfterOAuth
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, originalAdminUser, refreshFlexmlsListings]);
+
   // Filtered views
   const currentAgentEmail = (currentUser?.email || '').toLowerCase().trim();
   const currentAgentName = (currentUser?.name || currentAgentData?.name || '').toLowerCase().trim();
+
+  // Strictly drop any in-memory FlexMLS data if user changes, logs out, is a guest, or is emulating
+  const flexmlsState = useMemo(() => {
+    if (
+      !currentUser ||
+      !currentAgentEmail ||
+      currentUser.role === 'guest' ||
+      Boolean(originalAdminUser) ||
+      rawFlexmlsState.viewerEmail !== currentAgentEmail
+    ) {
+      return EMPTY_FLEXMLS_STATE;
+    }
+    return rawFlexmlsState;
+  }, [currentUser, currentAgentEmail, originalAdminUser, rawFlexmlsState]);
+
+  const activeListings = useMemo(() => {
+    if (
+      flexmlsState.enabled &&
+      flexmlsState.connected &&
+      !flexmlsState.authRequired &&
+      !flexmlsState.error &&
+      (flexmlsState.mode === 'fixture' || flexmlsState.listings.length > 0)
+    ) {
+      // Preserve coordinator open-house pause flags from shared team inventory in memory
+      return flexmlsState.listings.map((item) => {
+        const teamMatch = listings.find(
+          (t) =>
+            (item.mls_number && t.mls_number && item.mls_number === t.mls_number) ||
+            (item.fub_deal_id && t.id === `fub-sisu-${item.fub_deal_id}`)
+        );
+        if (teamMatch && teamMatch.is_open_house_enabled === false) {
+          return {
+            ...item,
+            is_open_house_enabled: false,
+            is_available_for_open_house: false
+          };
+        }
+        return item;
+      });
+    }
+    return listings;
+  }, [flexmlsState, listings]);
   const myBookings = useMemo(() => {
     return bookings.filter(b => {
       const bEmail = (b.agent_id || '').toLowerCase().trim();
@@ -838,15 +1165,32 @@ export const OpenHouseProvider = ({ children }) => {
     return bookings.filter(b => b.status === 'approved');
   }, [bookings]);
 
+  const openHouseReconciliation = useMemo(() => {
+    return reconcileOpenHousesWithMls({
+      bookings,
+      mlsOpenHouses: flexmlsState.openHouses || [],
+      listings: activeListings,
+      isMlsConnected: Boolean(flexmlsState.connected && !flexmlsState.authRequired)
+    });
+  }, [bookings, flexmlsState.openHouses, flexmlsState.connected, flexmlsState.authRequired, activeListings]);
+
   return (
     <OpenHouseContext.Provider
       value={{
-        listings,
+        listings: activeListings,
         bookings,
         myBookings,
         pendingApprovals,
         approvedBookings,
+        openHouseReconciliation,
         isSyncing,
+        isLoadingListings: flexmlsState.isLoading,
+        listingsError,
+        clearListingsError,
+        flexmlsState,
+        refreshFlexmlsListings,
+        connectFlexmlsAccount,
+        disconnectFlexmlsAccount,
         isRefreshingBookings,
         lastSyncedAt,
         weeklyReportConfig,

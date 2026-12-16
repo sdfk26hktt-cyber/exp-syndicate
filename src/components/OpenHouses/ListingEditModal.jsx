@@ -592,7 +592,7 @@ const ListingEditModal = ({ isOpen, onClose, listing = null, onSaved = null }) =
                     name="cover_image"
                     value={formData.cover_image}
                     onChange={handleChange}
-                    placeholder="https://cdn.listingphotos.sierrastatic.com/... or Unsplash URL"
+                    placeholder="https://cdn.resize.sparkplatform.com/... or photo URL"
                     style={{ ...inputStyle, flex: 1 }}
                   />
                   {formData.cover_image && (

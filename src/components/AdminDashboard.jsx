@@ -13,7 +13,7 @@ import ErrorBoundary from './ErrorBoundary';
 import PlaybookManager from './PlaybookManager';
 import ClassroomManager from './Classroom/ClassroomManager';
 import OpenHouseWeeklyReport from './OpenHouses/OpenHouseWeeklyReport';
-import ListingEditModal from './OpenHouses/ListingEditModal';
+import AdminOpenHouseSection from './OpenHouses/AdminOpenHouseSection';
 import AgentAutocomplete from './AgentAutocomplete';
 import LevelBadge from './Gamification/LevelBadge';
 import { DEFAULT_LEVEL_THRESHOLDS, DEFAULT_PHASE_UNLOCK_LEVELS } from '../utils/gamification';
@@ -1097,20 +1097,16 @@ const AdminDashboard = () => {
   // Open House Coordination State
   const { 
     listings, 
-    bookings, 
     pendingApprovals, 
+    openHouseReconciliation,
     approveBooking, 
     rejectBooking, 
     cancelBooking,
     syncSisuListings, 
-    isSyncing, 
     isRefreshingBookings,
     refreshOpenHouseBookings,
-    lastSyncedAt, 
     weeklyReportConfig, 
-    updateWeeklyReportConfig, 
-    sendWeeklyReportPrompt,
-    toggleListingOpenHouseAvailability 
+    sendWeeklyReportPrompt
   } = useOpenHouse();
 
   React.useEffect(() => {
@@ -1132,9 +1128,6 @@ const AdminDashboard = () => {
   const [cancellingBookingId, setCancellingBookingId] = useState(null);
   const [isSendingReportPrompt, setIsSendingReportPrompt] = useState(false);
   const [showOpenHouseReportModal, setShowOpenHouseReportModal] = useState(false);
-  const [showListingEditModal, setShowListingEditModal] = useState(false);
-  const [selectedListingForEdit, setSelectedListingForEdit] = useState(null);
-  const [openHouseListingSearch, setOpenHouseListingSearch] = useState('');
 
   const handleApproveOpenHouse = async (bookingId) => {
     setApprovingBookingId(bookingId);
@@ -1176,10 +1169,10 @@ const AdminDashboard = () => {
 
   const handleSisuSync = async () => {
     const res = await syncSisuListings();
-    if (res?.sierraCount || res?.sisuCount) {
-      setActionSuccessMsg(`⚡ Successfully synced ${res.count || listings.length} active listings (${res.sisuCount || 0} Sisu/FUB deals + ${res.sierraCount || 0} Sierra MLS featured properties).`);
+    if (res?.sisuCount) {
+      setActionSuccessMsg(`⚡ Successfully synced ${res.count || listings.length} active Sisu / Follow Up Boss listings.`);
     } else {
-      setActionSuccessMsg(`⚡ Listings feed refreshed (${res?.count || listings.length} active listings).`);
+      setActionSuccessMsg(`⚡ Sisu listings feed refreshed (${res?.count || listings.length} active listings).`);
     }
     setTimeout(() => setActionSuccessMsg(''), 6000);
   };
@@ -1522,6 +1515,22 @@ const AdminDashboard = () => {
           onClick={() => setActiveTab('community')}
         >
           Community & Open Houses
+          {openHouseReconciliation?.contradictions?.length > 0 && (
+            <span
+              title="MLS vs Syndicate Open House Contradictions"
+              style={{
+                marginLeft: '0.5rem',
+                backgroundColor: '#dc2626',
+                color: 'white',
+                fontSize: '0.74rem',
+                fontWeight: 800,
+                padding: '0.15rem 0.5rem',
+                borderRadius: '10px'
+              }}
+            >
+              ⚠️ {openHouseReconciliation.contradictions.length}
+            </span>
+          )}
           {pendingApprovals.length > 0 && (
             <span style={{
               marginLeft: '0.5rem',
@@ -2671,545 +2680,18 @@ const AdminDashboard = () => {
           {showOpenHouseReportModal ? (
             <OpenHouseWeeklyReport onClose={() => setShowOpenHouseReportModal(false)} />
           ) : (
-            <>
-              {/* Open House Approvals Card */}
-              {renderOpenHouseApprovalsCard()}
-
-              {/* Sisu Inventory & Weekly Report Coordination Card */}
-              <div className="card mb-6" style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-surface)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', borderBottom: '1px solid var(--color-border)', paddingBottom: '1rem', marginBottom: '1.25rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <Building size={20} style={{ color: 'var(--color-primary)' }} />
-                    <h3 style={{ margin: 0, color: 'var(--color-dark-navy)', fontSize: '1.15rem', fontWeight: 700 }}>
-                      Open House Coordination & Sisu Inventory
-                    </h3>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                    <button
-                      onClick={() => {
-                        setSelectedListingForEdit(null);
-                        setShowListingEditModal(true);
-                      }}
-                      style={{
-                        padding: '0.5rem 0.85rem',
-                        borderRadius: '8px',
-                        border: '1px solid var(--color-primary)',
-                        backgroundColor: 'var(--color-surface)',
-                        color: 'var(--color-primary)',
-                        fontWeight: 600,
-                        fontSize: '0.85rem',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.4rem'
-                      }}
-                    >
-                      <Plus size={15} /> Add Property
-                    </button>
-
-                    <button
-                      onClick={() => setShowOpenHouseReportModal(true)}
-                      style={{
-                        padding: '0.5rem 0.85rem',
-                        borderRadius: '8px',
-                        border: '1px solid var(--color-border)',
-                        backgroundColor: 'var(--color-surface)',
-                        color: 'var(--color-text-main)',
-                        fontWeight: 600,
-                        fontSize: '0.85rem',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.4rem'
-                      }}
-                    >
-                      <FileText size={15} /> View Master Schedule
-                    </button>
-
-                    <button
-                      onClick={handleSisuSync}
-                      disabled={isSyncing}
-                      className="btn-primary"
-                      style={{ padding: '0.5rem 1rem', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}
-                      title="Force pull newest listings from Sisu Sellers CRM and Sierra Interactive ephomesonline.com feed"
-                    >
-                      <RefreshCw size={15} className={isSyncing ? 'animate-spin' : ''} />
-                      {isSyncing ? 'Syncing Sisu & Sierra...' : '⚡ Force Refresh Listings (Sisu + Sierra)'}
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.25rem', marginBottom: '1.5rem' }}>
-                  {/* Sisu Inventory Snapshot */}
-                  <div style={{ backgroundColor: 'var(--color-background)', padding: '1rem', borderRadius: '10px' }}>
-                    <div style={{ fontSize: '0.8rem', textTransform: 'uppercase', color: 'var(--color-text-muted)', fontWeight: 700, marginBottom: '0.5rem' }}>
-                      Active Sisu Listings ({listings.length})
-                    </div>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--color-text-main)' }}>
-                      <div>Last Synced: <strong>{new Date(lastSyncedAt).toLocaleString()}</strong></div>
-                      <div style={{ marginTop: '0.35rem', color: 'var(--color-text-muted)' }}>
-                        Click <strong>"Edit & Connect CRM"</strong> on any property to link Follow Up Boss leads/deals or Sisu IDs.
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Weekly Report Deadline & LinqApp Config */}
-                  <div style={{ backgroundColor: 'var(--color-background)', padding: '1rem', borderRadius: '10px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <div style={{ fontSize: '0.8rem', textTransform: 'uppercase', color: 'var(--color-text-muted)', fontWeight: 700 }}>
-                        Weekly Report Deadline (LinqApp Prompt)
-                      </div>
-                    </div>
-                    
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.75rem' }}>
-                      <select
-                        value={weeklyReportConfig.deadline_day_of_week}
-                        onChange={(e) => updateWeeklyReportConfig({ deadline_day_of_week: Number(e.target.value) })}
-                        style={{ ...styles.input, width: 'auto', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
-                      >
-                        <option value={1}>Monday</option>
-                        <option value={2}>Tuesday</option>
-                        <option value={3}>Wednesday</option>
-                        <option value={4}>Thursday</option>
-                        <option value={5}>Friday</option>
-                        <option value={6}>Saturday</option>
-                        <option value={0}>Sunday</option>
-                      </select>
-
-                      <input
-                        type="time"
-                        value={weeklyReportConfig.deadline_time}
-                        onChange={(e) => updateWeeklyReportConfig({ deadline_time: e.target.value })}
-                        style={{ ...styles.input, width: 'auto', padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
-                      />
-
-                      <button
-                        onClick={handleTriggerReportNotification}
-                        disabled={isSendingReportPrompt}
-                        title="Send LinqApp SMS review prompt to coordinator"
-                        style={{
-                          padding: '0.4rem 0.75rem',
-                          borderRadius: '6px',
-                          border: '1px solid var(--color-border)',
-                          backgroundColor: 'var(--color-surface)',
-                          color: 'var(--color-text-main)',
-                          fontSize: '0.8rem',
-                          fontWeight: 600,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        {isSendingReportPrompt ? 'Sending...' : '📱 Trigger Test SMS Prompt'}
-                      </button>
-                    </div>
-
-                    {/* Coordinator Phone & Name Inputs */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginTop: '0.75rem' }}>
-                      <div>
-                        <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.2rem' }}>
-                          Coordinator Mobile Phone (Recipient)
-                        </label>
-                        <input
-                          type="tel"
-                          value={weeklyReportConfig.coordinator_phone || ''}
-                          placeholder="+1 (915) 256-6989"
-                          onChange={(e) => updateWeeklyReportConfig({ coordinator_phone: e.target.value })}
-                          style={{ ...styles.input, width: '100%', padding: '0.35rem 0.5rem', fontSize: '0.82rem' }}
-                        />
-                        {(weeklyReportConfig.coordinator_phone?.replace(/\D/g, '') === '19154947984' || weeklyReportConfig.coordinator_phone?.replace(/\D/g, '') === '9154947984') && (
-                          <div style={{ fontSize: '0.7rem', color: '#f59e0b', marginTop: '0.2rem' }}>
-                            ⚠️ This is the outbound sender line. Please enter your personal cell number so you can receive texts.
-                          </div>
-                        )}
-                      </div>
-                      <div>
-                        <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', display: 'block', marginBottom: '0.2rem' }}>
-                          Coordinator Name
-                        </label>
-                        <input
-                          type="text"
-                          value={weeklyReportConfig.coordinator_name || ''}
-                          placeholder="Listing Coordinator"
-                          onChange={(e) => updateWeeklyReportConfig({ coordinator_name: e.target.value })}
-                          style={{ ...styles.input, width: '100%', padding: '0.35rem 0.5rem', fontSize: '0.82rem' }}
-                        />
-                        <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', marginTop: '0.2rem' }}>
-                          Outbound Linq Sender: <span style={{ fontWeight: 600, color: 'var(--color-primary)' }}>+1 (915) 494-7984</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {weeklyReportConfig.last_report_sent_at && (
-                      <div style={{ fontSize: '0.75rem', color: '#10b981', marginTop: '0.5rem', fontWeight: 500 }}>
-                        ✓ Last SMS Notification Sent: {new Date(weeklyReportConfig.last_report_sent_at).toLocaleString()}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Listing Availability & FUB Lead Controls Table */}
-                <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: '1.25rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-                    <div>
-                      <h4 style={{ margin: 0, fontSize: '1rem', color: 'var(--color-dark-navy)', fontWeight: 700 }}>
-                        Open House Availability & CRM Integration Feed
-                      </h4>
-                      <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
-                        Manage property inventory, Follow Up Boss connections, Sisu IDs, and agent open house eligibility.
-                      </p>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                      <input
-                        type="text"
-                        placeholder="Search property, agent, or seller..."
-                        value={openHouseListingSearch}
-                        onChange={(e) => setOpenHouseListingSearch(e.target.value)}
-                        style={{ ...styles.input, width: '240px', padding: '0.4rem 0.75rem', fontSize: '0.85rem' }}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '520px', overflowY: 'auto' }}>
-                    {listings
-                      .filter(l => {
-                        if (!openHouseListingSearch) return true;
-                        const q = openHouseListingSearch.toLowerCase();
-                        return (
-                          (l.address || '').toLowerCase().includes(q) ||
-                          (l.listing_agent_name || '').toLowerCase().includes(q) ||
-                          (l.seller_contact_name || '').toLowerCase().includes(q) ||
-                          (l.sisu_listing_id || '').toLowerCase().includes(q) ||
-                          (l.mls_number || '').toLowerCase().includes(q)
-                        );
-                      })
-                      .map(listing => {
-                        const isAvailable = listing.is_open_house_enabled !== false;
-                        const leadId = listing.seller_contact_id;
-                        const dealId = listing.fub_deal_id;
-                        const hasFub = Boolean(leadId || dealId || listing.fub_link);
-                        const fubUrl = listing.fub_link || (leadId ? `https://brianburds.followupboss.com/2/people/view/${leadId}` : (dealId ? `https://brianburds.followupboss.com/2/deals/view/${dealId}` : null));
-
-                        return (
-                          <div
-                            key={listing.id}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              padding: '0.85rem 1rem',
-                              borderRadius: '8px',
-                              backgroundColor: isAvailable ? 'var(--color-background)' : 'rgba(239, 68, 68, 0.04)',
-                              border: `1px solid ${isAvailable ? 'var(--color-border)' : 'rgba(239, 68, 68, 0.25)'}`,
-                              gap: '1rem',
-                              flexWrap: 'wrap'
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', minWidth: '280px', flex: '1 1 auto' }}>
-                              {listing.cover_image && (
-                                <img
-                                  src={listing.cover_image}
-                                  alt={listing.address}
-                                  style={{ width: '52px', height: '52px', borderRadius: '8px', objectFit: 'cover', border: '1px solid var(--color-border)' }}
-                                  onError={(e) => { e.target.style.display = 'none'; }}
-                                />
-                              )}
-                              <div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                  <span style={{ fontWeight: 700, color: 'var(--color-dark-navy)', fontSize: '0.95rem' }}>
-                                    {listing.address}
-                                  </span>
-                                  <span style={{
-                                    fontSize: '0.75rem',
-                                    fontWeight: 700,
-                                    backgroundColor: 'var(--color-primary)',
-                                    color: 'white',
-                                    padding: '0.15rem 0.4rem',
-                                    borderRadius: '4px'
-                                  }}>
-                                    {listing.price_formatted || `$${Number(listing.price || 0).toLocaleString()}`}
-                                  </span>
-
-                                  {hasFub ? (
-                                    <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#059669', backgroundColor: 'rgba(16, 185, 129, 0.1)', padding: '0.15rem 0.45rem', borderRadius: '4px' }}>
-                                      ✓ FUB Connected
-                                    </span>
-                                  ) : (
-                                    <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#d97706', backgroundColor: 'rgba(245, 158, 11, 0.1)', padding: '0.15rem 0.45rem', borderRadius: '4px' }}>
-                                      ⚠️ FUB Unlinked
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: '0.25rem', display: 'flex', gap: '0.85rem', flexWrap: 'wrap' }}>
-                                  <span>Agent: <strong>{listing.listing_agent_name || 'Syndicate'}</strong></span>
-                                  <span>Seller: <strong>{listing.seller_contact_name || 'On File'}</strong></span>
-                                  <span>Specs: <strong>{listing.bedrooms || 3}b/{listing.bathrooms || 2}ba {listing.sqft ? `• ${listing.sqft.toLocaleString()} sqft` : ''}</strong></span>
-                                  {listing.sisu_listing_id && <span style={{ color: 'var(--color-slate-blue)' }}>{listing.sisu_listing_id}</span>}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Actions, CRM Links & Toggle Controls */}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
-                              {/* Edit / Connect CRM Button */}
-                              <button
-                                onClick={() => {
-                                  setSelectedListingForEdit(listing);
-                                  setShowListingEditModal(true);
-                                }}
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '0.35rem',
-                                  padding: '0.4rem 0.75rem',
-                                  borderRadius: '6px',
-                                  border: '1px solid var(--color-border)',
-                                  backgroundColor: 'var(--color-surface)',
-                                  color: 'var(--color-dark-navy)',
-                                  fontSize: '0.8rem',
-                                  fontWeight: 600,
-                                  cursor: 'pointer'
-                                }}
-                                title="Edit listing details, Follow Up Boss link, and Sisu settings"
-                              >
-                                <Edit2 size={13} /> Edit / Connect CRM
-                              </button>
-
-                              {fubUrl && (
-                                <a
-                                  href={fubUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '0.3rem',
-                                    color: 'var(--color-primary)',
-                                    fontWeight: 600,
-                                    fontSize: '0.8rem',
-                                    backgroundColor: 'rgba(0, 161, 224, 0.08)',
-                                    border: '1px solid rgba(0, 161, 224, 0.2)',
-                                    padding: '0.35rem 0.65rem',
-                                    borderRadius: '6px',
-                                    textDecoration: 'none'
-                                  }}
-                                  title="Open record in Follow Up Boss"
-                                >
-                                  FUB #{leadId || dealId || 'Link'} ↗
-                                </a>
-                              )}
-
-                              {/* Simple Toggle Switch */}
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginLeft: '0.25rem' }}>
-                                <label style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer', position: 'relative' }}>
-                                  <input
-                                    type="checkbox"
-                                    checked={isAvailable}
-                                    onChange={() => toggleListingOpenHouseAvailability(listing.id)}
-                                    style={{
-                                      width: '42px',
-                                      height: '22px',
-                                      appearance: 'none',
-                                      backgroundColor: isAvailable ? '#10b981' : '#cbd5e1',
-                                      borderRadius: '22px',
-                                      position: 'relative',
-                                      cursor: 'pointer',
-                                      transition: 'background-color 0.2s ease',
-                                      outline: 'none'
-                                    }}
-                                  />
-                                  <span
-                                    style={{
-                                      position: 'absolute',
-                                      top: '2px',
-                                      left: isAvailable ? '22px' : '2px',
-                                      width: '18px',
-                                      height: '18px',
-                                      borderRadius: '50%',
-                                      backgroundColor: 'white',
-                                      boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
-                                      transition: 'left 0.2s ease',
-                                      pointerEvents: 'none'
-                                    }}
-                                  />
-                                </label>
-                                <span style={{
-                                  fontSize: '0.8rem',
-                                  fontWeight: 700,
-                                  color: isAvailable ? '#059669' : '#dc2626',
-                                  minWidth: '85px'
-                                }}>
-                                  {isAvailable ? '🟢 Available' : '⏸️ Paused'}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Scheduled Open Houses & Cancellations */}
-              <div className="card mt-6">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
-                  <div>
-                    <h2 className="text-lg m-0" style={{ color: 'var(--color-dark-navy)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <Calendar size={20} style={{ color: 'var(--color-primary)' }} />
-                      Scheduled Open Houses & Master Roster ({bookings.filter(b => b.status === 'approved' || b.status === 'pending').length})
-                    </h2>
-                    <p className="text-muted text-sm" style={{ margin: '0.2rem 0 0 0' }}>
-                      Manage active host bookings, remove or cancel slots when agent/owner schedules adjust.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleRefreshOpenHouseRequests}
-                    disabled={isRefreshingBookings}
-                    className="btn-secondary"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.4rem',
-                      padding: '0.45rem 0.85rem',
-                      fontSize: '0.84rem',
-                      fontWeight: 600
-                    }}
-                    title="Sync latest open house requests and approvals from cloud"
-                  >
-                    <RefreshCw size={15} className={isRefreshingBookings ? 'animate-spin' : ''} />
-                    {isRefreshingBookings ? 'Syncing Requests...' : 'Refresh Requests'}
-                  </button>
-                </div>
-
-                {bookings.filter(b => b.status === 'approved' || b.status === 'pending').length === 0 ? (
-                  <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--color-text-muted)', backgroundColor: 'var(--color-bg-secondary)', borderRadius: '8px' }}>
-                    No active or pending open houses scheduled at this time.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                    {bookings
-                      .filter(b => b.status === 'approved' || b.status === 'pending')
-                      .sort((a, b) => (a.date || '').localeCompare(b.date || ''))
-                      .map(booking => {
-                        const listing = listings.find(l => l.id === booking.listing_id || l.sisu_listing_id === booking.listing_id);
-                        const displayAddress = listing?.address || booking.listing_address || 'Listing Address';
-                        const displayPrice = listing?.price_formatted || booking.listing_price || '';
-                        const isApproved = booking.status === 'approved';
-                        const fubEventId = booking.fub_event_id;
-
-                        return (
-                          <div
-                            key={booking.id}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              padding: '1rem',
-                              borderRadius: '8px',
-                              backgroundColor: isApproved ? 'var(--color-background)' : 'rgba(245, 158, 11, 0.05)',
-                              border: `1px solid ${isApproved ? 'var(--color-border)' : 'rgba(245, 158, 11, 0.3)'}`,
-                              gap: '1rem',
-                              flexWrap: 'wrap'
-                            }}
-                          >
-                            <div style={{ flex: '1 1 auto', minWidth: '280px' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
-                                <span style={{
-                                  fontSize: '0.72rem',
-                                  fontWeight: 700,
-                                  backgroundColor: isApproved ? '#10b981' : '#f59e0b',
-                                  color: 'white',
-                                  padding: '0.15rem 0.5rem',
-                                  borderRadius: '4px',
-                                  textTransform: 'uppercase'
-                                }}>
-                                  {isApproved ? '✓ Scheduled & Synced' : '⏳ Pending Approval'}
-                                </span>
-                                <span style={{ fontWeight: 700, color: 'var(--color-dark-navy)', fontSize: '0.95rem' }}>
-                                  {displayAddress}
-                                </span>
-                                {displayPrice && (
-                                  <span style={{ fontSize: '0.8rem', color: 'var(--color-slate-blue)', fontWeight: 600 }}>
-                                    {displayPrice}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-                                <span>📅 <strong>{booking.date}</strong> ({booking.start_time} - {booking.end_time})</span>
-                                <span>👤 Host: <strong>{booking.agent_name}</strong> {booking.agent_phone ? `(${booking.agent_phone})` : ''}</span>
-                                {fubEventId && (
-                                  <span style={{ color: '#059669', fontWeight: 600 }}>
-                                    🗓️ FUB Appt #{String(fubEventId).replace(/\D/g, '')}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Action Buttons */}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                              {!isApproved && (
-                                <button
-                                  onClick={() => handleApproveOpenHouse(booking.id)}
-                                  disabled={approvingBookingId === booking.id}
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '0.35rem',
-                                    padding: '0.45rem 0.8rem',
-                                    borderRadius: '6px',
-                                    border: 'none',
-                                    backgroundColor: 'var(--color-success)',
-                                    color: 'white',
-                                    fontSize: '0.82rem',
-                                    fontWeight: 600,
-                                    cursor: 'pointer'
-                                  }}
-                                >
-                                  <Check size={14} /> {approvingBookingId === booking.id ? 'Approving...' : 'Approve'}
-                                </button>
-                              )}
-
-                              <button
-                                onClick={() => handleCancelOpenHouse(booking.id)}
-                                disabled={cancellingBookingId === booking.id}
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '0.35rem',
-                                  padding: '0.45rem 0.8rem',
-                                  borderRadius: '6px',
-                                  border: '1px solid rgba(239, 68, 68, 0.3)',
-                                  backgroundColor: 'rgba(239, 68, 68, 0.08)',
-                                  color: 'var(--color-danger)',
-                                  fontSize: '0.82rem',
-                                  fontWeight: 600,
-                                  cursor: 'pointer'
-                                }}
-                                title="Cancel Open House and remove appointment from Follow Up Boss calendar"
-                              >
-                                <Trash2 size={14} /> {cancellingBookingId === booking.id ? 'Cancelling...' : 'Cancel Open House'}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-                )}
-              </div>
-
-              {/* Listing Edit Modal */}
-              <ListingEditModal
-                isOpen={showListingEditModal}
-                listing={selectedListingForEdit}
-                onClose={() => {
-                  setShowListingEditModal(false);
-                  setSelectedListingForEdit(null);
-                }}
-              />
-            </>
+            <AdminOpenHouseSection
+              approvingBookingId={approvingBookingId}
+              cancellingBookingId={cancellingBookingId}
+              isSendingReportPrompt={isSendingReportPrompt}
+              onApproveBooking={handleApproveOpenHouse}
+              onRejectBooking={handleRejectOpenHouse}
+              onCancelBooking={handleCancelOpenHouse}
+              onSisuSync={handleSisuSync}
+              onRefreshRequests={handleRefreshOpenHouseRequests}
+              onTriggerReportNotification={handleTriggerReportNotification}
+              onOpenMasterSchedule={() => setShowOpenHouseReportModal(true)}
+            />
           )}
 
           {pendingEvents.length > 0 && (

@@ -27,6 +27,9 @@
   /* Gamification Colors */
   --color-success: #10B981;
   --color-warning: #F59E0B;
+  --color-error: #EF4444;
+  --color-danger: #DC2626;
+  --color-surface: #FFFFFF;
 
   /* Shadows & Effects */
   --shadow-sm: 0 2px 4px rgba(12, 15, 36, 0.04);
@@ -236,6 +239,32 @@ button {
 
 .animate-scale-up {
   animation: scaleUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes skeletonPulse {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(211, 218, 233, 0.45) 25%,
+    rgba(244, 246, 251, 0.9) 50%,
+    rgba(211, 218, 233, 0.45) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonPulse 1.6s ease-in-out infinite;
+  border-radius: 6px;
 }
 
 /* Delay staggered animations */

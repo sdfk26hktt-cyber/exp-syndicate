@@ -1,4 +1,6 @@
-import { defineConfig } from 'vite'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
@@ -182,12 +184,61 @@ function apiDevPlugin() {
           res.end(JSON.stringify({ error: err.message }));
         }
       });
+
+      const mountServerlessRoute = (routePath, relativeFilePath) => {
+        const fileUrl = pathToFileURL(path.resolve(process.cwd(), relativeFilePath)).href;
+        server.middlewares.use(routePath, async (req, res) => {
+          try {
+            if (!req.originalUrl) {
+              req.originalUrl = `${routePath}${req.url || ''}`;
+            }
+            if (req.method === 'POST') {
+              req.body = await parseJsonBody(req);
+            }
+            res.status = (code) => { res.statusCode = code; return res; };
+            res.json = (data) => {
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify(data));
+              return res;
+            };
+            const { default: routeHandler } = await import(/* @vite-ignore */ fileUrl);
+            await routeHandler(req, res);
+          } catch (err) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err.message }));
+          }
+        });
+      };
+
+      mountServerlessRoute('/api/open-house/sync-sisu', 'api/open-house/sync-sisu.js');
+      mountServerlessRoute('/api/flexmls/oauth/start', 'api/flexmls/oauth/start.js');
+      mountServerlessRoute('/api/flexmls/oauth/callback', 'api/flexmls/oauth/callback.js');
+      mountServerlessRoute('/api/flexmls/oauth/disconnect', 'api/flexmls/oauth/disconnect.js');
+      mountServerlessRoute('/api/flexmls/listings', 'api/flexmls/listings.js');
     }
   };
 }
 
 // https://vite.dev/config/
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode }) => {
+  if (command === 'serve') {
+    const serverEnv = loadEnv(mode, process.cwd(), '');
+    for (const [key, value] of Object.entries(serverEnv)) {
+      if (process.env[key] === undefined) {
+        process.env[key] = value;
+      }
+    }
+    // Enable per-member FlexMLS OAuth in local dev by default unless explicitly set to 'false'
+    if (process.env.FLEXMLS_MCP_ENABLED === undefined) {
+      process.env.FLEXMLS_MCP_ENABLED = 'true';
+    }
+    if (process.env.FLEXMLS_MCP_MODE === undefined) {
+      process.env.FLEXMLS_MCP_MODE = 'live';
+    }
+  }
+
+  return {
   base: '/',
   plugins: [
     react(),
@@ -229,4 +280,5 @@ export default defineConfig(({ command }) => ({
       }
     })
   ],
-}))
+  };
+})
