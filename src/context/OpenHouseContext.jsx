@@ -52,6 +52,7 @@ const EMPTY_FLEXMLS_STATE = {
   syncedAt: null,
   listings: [],
   openHouses: [],
+  openHouseSyncMeta: null,
   viewerEmail: null
 };
 
@@ -953,6 +954,7 @@ export const OpenHouseProvider = ({ children }) => {
           syncedAt: payload.syncedAt || new Date().toISOString(),
           listings: Array.isArray(payload.listings) ? payload.listings : [],
           openHouses: Array.isArray(payload.openHouses) ? payload.openHouses : [],
+          openHouseSyncMeta: payload.openHouseSyncMeta || null,
           viewerEmail: callerEmail
         });
         return payload;

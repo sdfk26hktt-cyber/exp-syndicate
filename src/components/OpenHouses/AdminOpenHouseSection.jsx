@@ -177,7 +177,13 @@ const AdminOpenHouseSection = ({
                   </span>
                 </div>
                 <p style={{ margin: '0.15rem 0 0 0', fontSize: '0.82rem', color: '#991b1b' }}>
-                  Accepted Syndicate open houses do not match what is currently published on FlexMLS.
+                  Accepted Syndicate open houses do not match what is currently published on FlexMLS
+                  {typeof openHouseReconciliation?.mlsOpenHouseCount === 'number'
+                    ? ` (${openHouseReconciliation.mlsOpenHouseCount} upcoming MLS open house${
+                        openHouseReconciliation.mlsOpenHouseCount === 1 ? '' : 's'
+                      } synced)`
+                    : ''}
+                  .
                 </p>
               </div>
             </div>

@@ -1083,5 +1083,364 @@ test('photo hydration parses MCP content[].text Spark envelopes, extensionless -
   );
 });
 
+test('Spark Public Open House shapes, multi-line Markdown, RESO UTC timestamps, and targeted per-booking hydration verify MLS #955625 without false positives', async () => {
+  // 1. Exact Spark PascalCase OpenHouse nested inside listing StandardFields in content[].text (matches Flexmls UI: MLS #955625, 12/16/2026, 1:00 PM - 3:00 PM)
+  const sparkOpenHouses = extractOpenHousesFromMcpResponse({
+    jsonrpc: '2.0',
+    id: 'oh-spark-955625',
+    result: {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            D: {
+              Results: [
+                {
+                  Id: '20260412000095562500000000',
+                  StandardFields: {
+                    ListingId: '955625',
+                    UnparsedAddress: '158 Gibbs Street, El Paso, TX 79907',
+                    OpenHouses: [
+                      {
+                        Id: 'oh-gibbs-1',
+                        Date: '12/16/2026',
+                        StartTime: '1:00 PM',
+                        EndTime: '3:00 PM',
+                        Type: 'In-Person',
+                        Comments: 'Open House at this beautiful home hosted by Stephen T'
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          })
+        }
+      ]
+    }
+  });
+
+  assert.equal(sparkOpenHouses.length, 1);
+  assert.equal(sparkOpenHouses[0].mls_number, '955625');
+  assert.equal(sparkOpenHouses[0].date, '2026-12-16');
+  assert.equal(sparkOpenHouses[0].start_time, '13:00');
+  assert.equal(sparkOpenHouses[0].end_time, '15:00');
+
+  // 2. Multi-line Markdown text Open House block + RESO UTC Z timestamp conversion to America/Denver (3:30 PM - 5:30 PM MST = 22:30Z - 00:30Z next UTC day)
+  const markdownOpenHouses = extractOpenHousesFromMcpResponse({
+    jsonrpc: '2.0',
+    id: 'oh-md-1',
+    result: {
+      content: [
+        {
+          type: 'text',
+          text: [
+            '### Public Open House',
+            'MLS Number: 953187',
+            'Address: 1601 Tony Harper St, El Paso, TX 79928',
+            'Public Open House Date: 12/17/2026',
+            'Public Open House Time: 2:00 PM - 4:00 PM'
+          ].join('\n')
+        }
+      ]
+    }
+  });
+  assert.equal(markdownOpenHouses.length, 1);
+  assert.equal(markdownOpenHouses[0].mls_number, '953187');
+  assert.equal(markdownOpenHouses[0].date, '2026-12-17');
+  assert.equal(markdownOpenHouses[0].start_time, '14:00');
+  assert.equal(markdownOpenHouses[0].end_time, '16:00');
+
+  const resoUtcOpenHouses = extractOpenHousesFromMcpResponse({
+    jsonrpc: '2.0',
+    id: 'oh-reso-utc',
+    result: {
+      structuredContent: {
+        value: [
+          {
+            OpenHouseKey: 'oh-lolo-1',
+            ListingId: '955257',
+            OpenHouseStartTime: '2026-12-17T22:30:00Z',
+            OpenHouseEndTime: '2026-12-18T00:30:00Z'
+          }
+        ]
+      }
+    }
+  });
+  assert.equal(resoUtcOpenHouses.length, 1);
+  assert.equal(resoUtcOpenHouses[0].date, '2026-12-17');
+  assert.equal(resoUtcOpenHouses[0].start_time, '15:30');
+  assert.equal(resoUtcOpenHouses[0].end_time, '17:30');
+
+  // 3. End-to-end live session: broad search_open_houses misses 955625 (pagination/other city),
+  // so Step 5b runs targeted per-booking lookup by mls_number/listing_id and Step 5c hydrates detail open houses for 955257!
+  const calledOhArgs = [];
+  const mockSessionFetch = async (_url, init) => {
+    const rpc = JSON.parse(init.body);
+    if (rpc.method === 'initialize') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return { jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' } };
+        }
+      };
+    }
+    if (rpc.method === 'notifications/initialized') {
+      return { ok: true, status: 202, headers: { get: () => null } };
+    }
+    if (rpc.method === 'tools/list') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              tools: [
+                {
+                  name: 'search_listings',
+                  inputSchema: {
+                    properties: {
+                      status: { type: 'string' },
+                      mls_number: { type: 'string' },
+                      limit: { type: 'integer', maximum: 25 }
+                    }
+                  }
+                },
+                {
+                  name: 'get_listing_details',
+                  inputSchema: {
+                    properties: {
+                      listing_id: { type: 'string' },
+                      _expand: { type: 'string' }
+                    },
+                    required: ['listing_id']
+                  }
+                },
+                {
+                  name: 'search_open_houses',
+                  description: 'Search upcoming public open houses in Flexmls',
+                  inputSchema: {
+                    properties: {
+                      mls_number: { type: 'string' },
+                      start_date: { type: 'string' },
+                      limit: { type: 'integer', maximum: 50 }
+                    }
+                  }
+                }
+              ]
+            }
+          };
+        }
+      };
+    }
+    if (rpc.method === 'tools/call' && rpc.params.name === 'search_listings') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    D: {
+                      Results: [
+                        {
+                          Id: '20260412000095562500000000',
+                          StandardFields: {
+                            ListingKey: '20260412000095562500000000',
+                            ListingId: '955625',
+                            StandardStatus: 'Active',
+                            ListPrice: 245000,
+                            UnparsedAddress: '158 Gibbs Street, El Paso, TX 79907',
+                            Photos: [
+                              {
+                                Order: 1,
+                                Primary: true,
+                                Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/gibbs-1-o'
+                              },
+                              {
+                                Order: 2,
+                                Primary: false,
+                                Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/gibbs-2-o'
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          Id: '20260412000095525700000000',
+                          StandardFields: {
+                            ListingKey: '20260412000095525700000000',
+                            ListingId: '955257',
+                            StandardStatus: 'Active',
+                            ListPrice: 389000,
+                            UnparsedAddress: '4624 Lolo Caldera Way, El Paso, TX 79938',
+                            Photos: [
+                              {
+                                Order: 1,
+                                Primary: true,
+                                Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/lolo-1-o'
+                              },
+                              {
+                                Order: 2,
+                                Primary: false,
+                                Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/lolo-2-o'
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  })
+                }
+              ]
+            }
+          };
+        }
+      };
+    }
+    if (rpc.method === 'tools/call' && rpc.params.name === 'search_open_houses') {
+      calledOhArgs.push(rpc.params.arguments);
+      const mlsFilter = rpc.params.arguments?.mls_number;
+      const results =
+        mlsFilter === '955625'
+          ? [
+              {
+                Id: 'oh-955625',
+                Date: '12/16/2026',
+                StartTime: '1:00 PM',
+                EndTime: '3:00 PM',
+                Comments: 'Open House at this beautiful home hosted by Stephen T'
+              }
+            ]
+          : []; // Broad unfiltered call returns 0 matching team open houses
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { content: [{ type: 'text', text: JSON.stringify({ D: { Results: results } }) }] }
+          };
+        }
+      };
+    }
+    if (rpc.method === 'tools/call' && rpc.params.name === 'get_listing_details') {
+      const lid = rpc.params.arguments?.listing_id;
+      if (lid === '20260412000095525700000000' || lid === '955257') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      D: {
+                        Results: [
+                          {
+                            Id: '20260412000095525700000000',
+                            StandardFields: {
+                              ListingKey: '20260412000095525700000000',
+                              ListingId: '955257',
+                              StandardStatus: 'Active',
+                              ListPrice: 389000,
+                              UnparsedAddress: '4624 Lolo Caldera Way, El Paso, TX 79938',
+                              PublicOpenHouses: [
+                                {
+                                  Id: 'oh-955257',
+                                  PublicOpenHouseDate: '12/17/2026',
+                                  PublicOpenHouseTime: '3:30 PM - 5:30 PM'
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    })
+                  }
+                ]
+              }
+            };
+          }
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: '{}' }] } };
+        }
+      };
+    }
+    throw new Error(`Unexpected RPC: ${rpc.method}`);
+  };
+
+  const upcomingApprovedBookings = [
+    {
+      id: 'book-gibbs',
+      listing_id: 'MLS-955625',
+      listing_address: '158 Gibbs Street El Paso, TX 79907',
+      agent_name: 'Stephen Tibbs',
+      date: '2026-12-16',
+      start_time: '13:00',
+      end_time: '15:00',
+      status: 'approved'
+    },
+    {
+      id: 'book-lolo',
+      listing_id: 'MLS-955257',
+      listing_address: '4624 Lolo Caldera Way, El Paso, TX 79938',
+      agent_name: 'Jesus Alejandro Vega',
+      date: '2026-12-17',
+      start_time: '15:30',
+      end_time: '17:30',
+      status: 'approved'
+    }
+  ];
+
+  const livePayload = await fetchFlexmlsActiveListingsForMember({
+    env: { FLEXMLS_MCP_ENABLED: 'true', FLEXMLS_MCP_MODE: 'live' },
+    authenticatedUser: { id: 'u1', email: 'brian@brianburds.com', role: 'admin' },
+    memberAccessToken: 'mock-live-token',
+    fubDealsOverride: [],
+    bookingsOverride: upcomingApprovedBookings,
+    fetchImpl: mockSessionFetch
+  });
+
+  // Broad limit clamped to schema maximum (50), and targeted mls_number lookup executed
+  assert.ok(calledOhArgs.some((a) => a.limit === 50 && !a.mls_number));
+  assert.ok(calledOhArgs.some((a) => a.mls_number === '955625'));
+  assert.equal(livePayload.openHouses.length, 2);
+
+  const reconciliation = reconcileOpenHousesWithMls({
+    bookings: upcomingApprovedBookings,
+    mlsOpenHouses: livePayload.openHouses,
+    listings: livePayload.listings,
+    referenceDateYmd: '2026-12-16',
+    isMlsConnected: true
+  });
+
+  assert.equal(reconciliation.contradictions.length, 0);
+  assert.deepEqual(reconciliation.verifiedBookingIds, ['book-gibbs', 'book-lolo']);
+});
+
 
 

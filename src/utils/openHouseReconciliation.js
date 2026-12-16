@@ -28,16 +28,100 @@ export function getLocalTodayYmd(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
+const MONTH_NAME_TO_NUM = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12'
+};
+
+/**
+ * Convert a UTC ISO timestamp (ending in Z or +00:00, e.g. RESO Edm.DateTimeOffset)
+ * into El Paso / Mountain Time (America/Denver) wall-clock date and 24h time.
+ */
+function convertUtcIsoToMlsLocal(rawIso, timeZone = 'America/Denver') {
+  const d = new Date(rawIso);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(d);
+    const get = (type) => parts.find((p) => p.type === type)?.value || '';
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    const minute = get('minute');
+    if (year && month && day && hour && minute) {
+      return {
+        date: `${year}-${month}-${day}`,
+        time: `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
+      };
+    }
+  } catch {
+    // Fallback if Intl timeZone unavailable
+  }
+  return null;
+}
+
+function isUtcZeroOffsetIso(str) {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]00:?00)$/i.test(str);
+}
+
 export function normalizeDateYmd(rawDate) {
   if (!rawDate) return '';
   const str = String(rawDate).trim();
+  if (!str) return '';
+
+  // RESO UTC timestamp e.g. "2026-12-17T00:30:00Z" -> convert to America/Denver date ("2026-12-16")
+  if (isUtcZeroOffsetIso(str)) {
+    const mlsLocal = convertUtcIsoToMlsLocal(str);
+    if (mlsLocal?.date) return mlsLocal.date;
+  }
+
   const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (isoMatch) {
     return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
   }
-  const usMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  const usMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (usMatch) {
     return `${usMatch[3]}-${usMatch[1].padStart(2, '0')}-${usMatch[2].padStart(2, '0')}`;
+  }
+  // Written month e.g. "December 16, 2026" or "Wed, Dec 16, 2026"
+  const namedMonthMatch = str.match(
+    /(?:[A-Za-z]+,?\s+)?([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})/
+  );
+  if (namedMonthMatch) {
+    const mNum = MONTH_NAME_TO_NUM[namedMonthMatch[1].toLowerCase()];
+    if (mNum) {
+      return `${namedMonthMatch[3]}-${mNum}-${namedMonthMatch[2].padStart(2, '0')}`;
+    }
   }
   const parsed = new Date(str);
   if (!Number.isNaN(parsed.getTime())) {
@@ -49,21 +133,28 @@ export function normalizeDateYmd(rawDate) {
 export function normalizeTime24(rawTime) {
   if (!rawTime) return '';
   const str = String(rawTime).trim();
+  if (!str) return '';
 
-  // ISO datetime string: extract local/embedded HH:MM
+  // RESO UTC timestamp e.g. "2026-12-16T20:00:00Z" -> "13:00" in America/Denver
+  if (isUtcZeroOffsetIso(str)) {
+    const mlsLocal = convertUtcIsoToMlsLocal(str);
+    if (mlsLocal?.time) return mlsLocal.time;
+  }
+
+  // ISO datetime string with local or explicit non-UTC offset: extract embedded HH:MM
   const isoTimeMatch = str.match(/T(\d{2}):(\d{2})/);
   if (isoTimeMatch) {
     return `${isoTimeMatch[1]}:${isoTimeMatch[2]}`;
   }
 
-  // 12-hour format e.g. "1:00 PM", "1pm", "12:30 am"
-  const ampmMatch = str.match(/^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(AM|PM)$/i);
+  // 12-hour format e.g. "1:00 PM", "1pm", "12:30 p.m."
+  const ampmMatch = str.match(/^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*([AaPp])\.?[Mm]\.?$/);
   if (ampmMatch) {
     let h = parseInt(ampmMatch[1], 10);
     const m = ampmMatch[2] ? parseInt(ampmMatch[2], 10) : 0;
     const mer = ampmMatch[3].toUpperCase();
-    if (mer === 'PM' && h < 12) h += 12;
-    if (mer === 'AM' && h === 12) h = 0;
+    if (mer === 'P' && h < 12) h += 12;
+    if (mer === 'A' && h === 12) h = 0;
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   }
 
@@ -113,41 +204,114 @@ export function mapRawMlsOpenHouse(raw = {}, parentListing = null) {
     lowerStatus.includes('inactive') ||
     lowerStatus.includes('deleted');
 
-  const mlsNumber = String(
+  const rawListingId = String(
     fields.ListingId ||
+      fields.MlsNumber ||
+      fields.MLSNumber ||
       fields.mls_number ||
       fields.mls_id ||
-      fields.listing_id ||
-      parentListing?.mls_number ||
+      fields.listing_number ||
+      fields.ListingNumber ||
       ''
   ).trim();
 
+  const rawGenericListingId = String(fields.listing_id || '').trim();
+  const isSpark26Id = /^\d{20,30}$/.test(rawGenericListingId);
+
+  const mlsNumber = String(
+    rawListingId ||
+      (!isSpark26Id ? rawGenericListingId : '') ||
+      parentListing?.mls_number ||
+      ''
+  )
+    .replace(/^(?:MLS\s*#?|#)/i, '')
+    .trim();
+
+  const uriListingKey =
+    String(fields.ResourceUri || fields.resource_uri || '').match(
+      /\/listings\/(\d{20,30})\b/i
+    )?.[1] || '';
+
   const listingKey = String(
-    fields.ListingKey || fields.listing_key || parentListing?.listing_key || ''
+    fields.ListingKey ||
+      fields.listing_key ||
+      (isSpark26Id ? rawGenericListingId : '') ||
+      uriListingKey ||
+      parentListing?.listing_key ||
+      ''
   ).trim();
 
   const date = normalizeDateYmd(
     fields.OpenHouseDate ||
+      fields.PublicOpenHouseDate ||
       fields.Date ||
       fields.EventDate ||
+      fields.open_house_date ||
+      fields.public_open_house_date ||
+      fields.event_date ||
       fields.date ||
+      fields.OpenHouseStartTimestamp ||
+      fields.StartTimestamp ||
+      fields.start_timestamp ||
       fields.OpenHouseStartTime ||
-      fields.StartTime
+      fields.StartTime ||
+      fields.start_time ||
+      fields.startTime
   );
 
   let startTime = normalizeTime24(
-    fields.OpenHouseStartTime || fields.StartTime || fields.start_time || ''
+    fields.OpenHouseStartTime ||
+      fields.OpenHouseStartTimestamp ||
+      fields.PublicOpenHouseStartTime ||
+      fields.StartTimestamp ||
+      fields.StartTime ||
+      fields.start_time ||
+      fields.startTime ||
+      fields.start_timestamp ||
+      ''
   );
   let endTime = normalizeTime24(
-    fields.OpenHouseEndTime || fields.EndTime || fields.end_time || ''
+    fields.OpenHouseEndTime ||
+      fields.OpenHouseEndTimestamp ||
+      fields.PublicOpenHouseEndTime ||
+      fields.EndTimestamp ||
+      fields.EndTime ||
+      fields.end_time ||
+      fields.endTime ||
+      fields.end_timestamp ||
+      ''
   );
 
-  // Support combined time range strings like "1:00 PM - 3:00 PM"
-  const timeRangeStr = String(fields.TimeRange || fields.time_window || fields.hours || '').trim();
-  if ((!startTime || !endTime) && timeRangeStr.includes('-')) {
-    const [sPart, ePart] = timeRangeStr.split('-');
-    if (!startTime) startTime = normalizeTime24(sPart);
-    if (!endTime) endTime = normalizeTime24(ePart);
+  // Support combined time range strings like "1:00 PM - 3:00 PM" or "1:00 PM to 3:00 PM"
+  const timeRangeStr = String(
+    fields.TimeRange ||
+      fields.PublicOpenHouseTime ||
+      fields.OpenHouseTime ||
+      fields.time_window ||
+      fields.time_range ||
+      fields.open_house_time ||
+      fields.Time ||
+      fields.time ||
+      fields.hours ||
+      ''
+  ).trim();
+  if ((!startTime || !endTime) && /(?:-|–|—|\bto\b)/i.test(timeRangeStr)) {
+    const parts = timeRangeStr.split(/\s*(?:-|–|—|\bto\b)\s*/i);
+    if (parts.length >= 2) {
+      let sRaw = parts[0].trim();
+      const eRaw = parts[1].trim();
+      // Handle "1:00 - 3:00 PM" where meridiem is only on end time
+      if (!/[ap]\.?m\.?$/i.test(sRaw) && /([ap]\.?m\.?)$/i.test(eRaw)) {
+        const endMer = eRaw.match(/([ap]\.?m\.?)$/i)[1];
+        const sHour = parseInt(sRaw.split(':')[0], 10);
+        const eHour = parseInt(eRaw.split(':')[0], 10);
+        if (Number.isFinite(sHour) && Number.isFinite(eHour) && sHour <= eHour && sHour !== 12) {
+          sRaw = `${sRaw} ${endMer}`;
+        }
+      }
+      if (!startTime) startTime = normalizeTime24(sRaw);
+      if (!endTime) endTime = normalizeTime24(eRaw);
+    }
   }
 
   const address = String(
@@ -194,9 +358,13 @@ export function mapRawMlsOpenHouse(raw = {}, parentListing = null) {
 }
 
 function propertiesMatch(itemA = {}, itemB = {}) {
-  const mlsA = String(itemA.mls_number || '').replace(/^MLS-/i, '').trim();
-  const mlsB = String(itemB.mls_number || '').replace(/^MLS-/i, '').trim();
+  const mlsA = String(itemA.mls_number || '').replace(/^(?:MLS\s*[-#]?|#)/i, '').trim();
+  const mlsB = String(itemB.mls_number || '').replace(/^(?:MLS\s*[-#]?|#)/i, '').trim();
   if (mlsA && mlsB && mlsA === mlsB) return true;
+
+  const keyA = String(itemA.listing_key || '').trim();
+  const keyB = String(itemB.listing_key || '').trim();
+  if (keyA && keyB && keyA !== 'item' && keyA === keyB) return true;
 
   const addrA = normalizeStreetForMatch((itemA.address || '').split(',')[0]);
   const addrB = normalizeStreetForMatch((itemB.address || '').split(',')[0]);
@@ -243,15 +411,22 @@ export function reconcileOpenHousesWithMls({
     );
     const mlsFromSisu = String(booking.listing_id || '').startsWith('MLS-')
       ? String(booking.listing_id).replace(/^MLS-/i, '')
-      : '';
+      : String(booking.listing_id || '').startsWith('flexmls-')
+        ? String(booking.listing_id).replace(/^flexmls-/i, '')
+        : '';
+    const mlsFromBooking =
+      String(booking.mls_number || '').trim() ||
+      String(booking.notes || '').match(/MLS\s*#?\s*([0-9]{5,10})/i)?.[1] ||
+      '';
     return {
       listing: linked || null,
       address: linked?.address || booking.listing_address || 'Unknown Property',
+      listing_key: linked?.listing_key || '',
       mls_number:
         linked?.mls_number ||
         (linked?.sisu_listing_id?.startsWith('MLS-')
           ? linked.sisu_listing_id.replace('MLS-', '')
-          : mlsFromSisu)
+          : mlsFromBooking || mlsFromSisu)
     };
   };
 
