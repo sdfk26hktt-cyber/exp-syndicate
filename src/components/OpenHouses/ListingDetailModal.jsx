@@ -171,6 +171,7 @@ const ListingDetailModal = ({
               <img
                 src={currentPhoto.url || FALLBACK_LISTING_IMAGE}
                 alt={currentPhoto.alt}
+                referrerPolicy="no-referrer"
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 onError={(e) => {
                   e.target.onerror = null;
@@ -389,6 +390,8 @@ const ListingDetailModal = ({
                     <img
                       src={photo.url || FALLBACK_LISTING_IMAGE}
                       alt={photo.alt}
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       onError={(e) => {
                         e.target.onerror = null;

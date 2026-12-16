@@ -1161,6 +1161,8 @@ const AdminOpenHouseSection = ({
                             <img
                               src={listing.cover_image}
                               alt={listing.address}
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
                               style={{
                                 width: '42px',
                                 height: '42px',

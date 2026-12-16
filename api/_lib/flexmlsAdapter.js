@@ -358,40 +358,100 @@ function normalizeFeatureList(val) {
   return [];
 }
 
+function extractUrlFromPhotoCandidate(m) {
+  if (!m) return null;
+  if (typeof m === 'string') return normalizePhotoUrl(m);
+  if (typeof m !== 'object') return null;
+
+  return normalizePhotoUrl(
+    m.Uri2048 ||
+      m.Uri1600 ||
+      m.Uri1280 ||
+      m.Uri1024 ||
+      m.UriLarge ||
+      m.Uri800 ||
+      m.Uri640 ||
+      m.Uri300 ||
+      m.UriThumb ||
+      m.Uri ||
+      m.uri ||
+      m.MediaURL ||
+      m.mediaUrl ||
+      m.media_url ||
+      m.ImageUrl ||
+      m.image_url ||
+      m.PhotoUrl ||
+      m.photo_url ||
+      m.URL ||
+      m.Url ||
+      m.url ||
+      m.src ||
+      m.href
+  );
+}
+
+function findRawPhotoArray(input, depth = 0) {
+  if (!input || depth > 4) return [];
+  if (Array.isArray(input)) {
+    const valid = input.filter((item) => Boolean(extractUrlFromPhotoCandidate(item)));
+    if (valid.length > 0) return valid;
+    for (const el of input) {
+      const nested = findRawPhotoArray(el, depth + 1);
+      if (nested.length > 0) return nested;
+    }
+    return [];
+  }
+  if (typeof input !== 'object') return [];
+
+  const directCandidates = [
+    input.Media,
+    input.media,
+    input.Photos,
+    input.photos,
+    input.Images,
+    input.images,
+    input.StandardFields?.Photos,
+    input.StandardFields?.Media,
+    input.D?.Results,
+    input.results,
+    input.Results,
+    input.data
+  ];
+
+  for (const arr of directCandidates) {
+    if (Array.isArray(arr) && arr.length > 0) {
+      const found = findRawPhotoArray(arr, depth + 1);
+      if (found.length > 0) return found;
+    }
+  }
+
+  return [];
+}
+
 export function extractPhotosArrayFromRaw(fields = {}, fallbackLabel = 'Property') {
-  const rawMedia = Array.isArray(fields.Media)
-    ? fields.Media
-    : Array.isArray(fields.Photos)
-      ? fields.Photos
-      : Array.isArray(fields.photos)
-        ? fields.photos
-        : Array.isArray(fields.images)
-          ? fields.images
-          : [];
+  const rawMedia = findRawPhotoArray(fields);
 
   const ordered = rawMedia
     .map((m, idx) => {
-      const url = normalizePhotoUrl(
-        m?.Uri2048 ||
-          m?.Uri1600 ||
-          m?.Uri1280 ||
-          m?.Uri1024 ||
-          m?.UriLarge ||
-          m?.Uri800 ||
-          m?.MediaURL ||
-          m?.media_url ||
-          m?.url ||
-          m?.src ||
-          (typeof m === 'string' ? m : null)
-      );
+      const url = extractUrlFromPhotoCandidate(m);
       if (!url) return null;
-      const caption = String(
-        m?.ShortDescription || m?.Caption || m?.caption || m?.Name || m?.LongDescription || ''
-      ).trim();
-      const order = Number.isFinite(Number(m?.Order ?? m?.order))
-        ? Number(m?.Order ?? m?.order)
-        : idx + 1;
-      const isPrimary = Boolean(m?.Primary || m?.isPrimary || idx === 0);
+      const caption =
+        typeof m === 'object'
+          ? String(
+              m?.ShortDescription ||
+                m?.Caption ||
+                m?.caption ||
+                m?.Name ||
+                m?.LongDescription ||
+                ''
+            ).trim()
+          : '';
+      const order =
+        typeof m === 'object' && Number.isFinite(Number(m?.Order ?? m?.order ?? m?.MediaOrder))
+          ? Number(m?.Order ?? m?.order ?? m?.MediaOrder)
+          : idx + 1;
+      const isPrimary =
+        typeof m === 'object' ? Boolean(m?.Primary || m?.isPrimary || idx === 0) : idx === 0;
       return {
         url,
         caption,
@@ -407,24 +467,39 @@ export function extractPhotosArrayFromRaw(fields = {}, fallbackLabel = 'Property
       return a.order - b.order;
     });
 
-  // Fallback to single PrimaryPhoto / primary_photo_url / PhotoUrl if Media array omitted
-  if (ordered.length === 0) {
-    const singleUrl = normalizePhotoUrl(
-      fields.PrimaryPhotoUrl ||
-        fields.primary_photo_url ||
-        fields.primary_photo ||
-        fields.PhotoUrl ||
-        fields.photo_url ||
-        fields.cover_image
-    );
-    if (singleUrl) {
-      ordered.push({
-        url: singleUrl,
-        caption: '',
-        alt: `${fallbackLabel} - Primary Photo`,
-        order: 1,
-        isPrimary: true
-      });
+  // Fallback to single PrimaryPhoto / primary_photo / Thumbnail object or URL string if Media array omitted
+  if (ordered.length === 0 && fields && typeof fields === 'object' && !Array.isArray(fields)) {
+    const singleCandidates = [
+      fields.PrimaryPhoto,
+      fields.primary_photo,
+      fields.PrimaryPhotoUrl,
+      fields.primary_photo_url,
+      fields.PhotoUrl,
+      fields.photo_url,
+      fields.MainPhoto,
+      fields.main_photo,
+      fields.ImageUrl,
+      fields.image_url,
+      fields.ThumbnailUrl,
+      fields.thumbnail_url,
+      fields.Thumbnail,
+      fields.thumbnail,
+      fields.hero_image,
+      fields.cover_image
+    ];
+
+    for (const candidate of singleCandidates) {
+      const singleUrl = extractUrlFromPhotoCandidate(candidate);
+      if (singleUrl) {
+        ordered.push({
+          url: singleUrl,
+          caption: '',
+          alt: `${fallbackLabel} - Primary Photo`,
+          order: 1,
+          isPrimary: true
+        });
+        break;
+      }
     }
   }
 
@@ -889,7 +964,8 @@ export function parseMarkdownListingsFromText(rawText) {
       imageUrls.push({ MediaURL: imgMatch[2], ShortDescription: imgMatch[1] || '' });
     }
     if (imageUrls.length === 0) {
-      const bareImgRegex = /(https?:\/\/[^\s)"']+\.(?:jpg|jpeg|png|webp)(?:\?[^\s)"']*)?)/gi;
+      const bareImgRegex =
+        /(https?:\/\/(?:(?:cdn\.resize|photos)\.sparkplatform\.com\/[^\s)"'>\]]+|[^\s)"'>\]]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s)"'>\]]*)?))/gi;
       let bareMatch;
       while ((bareMatch = bareImgRegex.exec(block)) !== null) {
         imageUrls.push({ MediaURL: bareMatch[1] });
@@ -1096,6 +1172,77 @@ export function extractOpenHousesFromMcpResponse(mcpJson, parentListing = null) 
   }
 
   return extracted;
+}
+
+/**
+ * Extract ordered photos from an MCP photo/detail tool response, supporting structuredContent,
+ * JSON serialized inside result.content[].text, image blocks, and bare Spark CDN URLs.
+ */
+export function extractPhotosFromMcpResponse(mcpJson, fallbackLabel = 'Property') {
+  if (!mcpJson || typeof mcpJson !== 'object' || mcpJson.error) return [];
+  const result = mcpJson.result || {};
+  if (result.isError) return [];
+
+  const containers = [];
+  if (result.structuredContent) containers.push(result.structuredContent);
+
+  if (Array.isArray(result.content)) {
+    for (const block of result.content) {
+      if (block?.type === 'text' && typeof block.text === 'string') {
+        const parsed = tryParseJsonFromText(block.text);
+        if (parsed) containers.push(parsed);
+      } else if (block?.resource?.text) {
+        const parsed = tryParseJsonFromText(block.resource.text);
+        if (parsed) containers.push(parsed);
+      }
+    }
+  }
+
+  if (containers.length === 0) {
+    containers.push(result);
+  }
+
+  for (const container of containers) {
+    const photos = extractPhotosArrayFromRaw(container, fallbackLabel);
+    if (photos.length > 0) return photos;
+
+    // Also check if container wraps a listing object with photos
+    const unwrappedListings = unwrapListingRecords(container);
+    for (const rawListing of unwrappedListings) {
+      const listingPhotos = extractPhotosArrayFromRaw(rawListing, fallbackLabel);
+      if (listingPhotos.length > 0) return listingPhotos;
+    }
+  }
+
+  // Fallback: scan text/image content blocks for Markdown images or Spark CDN photo URLs
+  const fallbackUrls = [];
+  if (Array.isArray(result.content)) {
+    for (const block of result.content) {
+      if (block?.type === 'image' && typeof block.url === 'string') {
+        fallbackUrls.push({ MediaURL: block.url });
+      } else if (block?.type === 'text' && typeof block.text === 'string') {
+        const mdRegex = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/gi;
+        let m;
+        while ((m = mdRegex.exec(block.text)) !== null) {
+          fallbackUrls.push({ MediaURL: m[2], ShortDescription: m[1] || '' });
+        }
+        if (fallbackUrls.length === 0) {
+          const sparkUrlRegex =
+            /(https?:\/\/(?:(?:cdn\.resize|photos)\.sparkplatform\.com\/[^\s)"'>\]]+|[^\s)"'>\]]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s)"'>\]]*)?))/gi;
+          let u;
+          while ((u = sparkUrlRegex.exec(block.text)) !== null) {
+            fallbackUrls.push({ MediaURL: u[1] });
+          }
+        }
+      }
+    }
+  }
+
+  if (fallbackUrls.length > 0) {
+    return extractPhotosArrayFromRaw({ Media: fallbackUrls }, fallbackLabel);
+  }
+
+  return [];
 }
 
 /**
@@ -1315,10 +1462,13 @@ function buildSearchToolArgs(
     setFirstMatchingKey(['listing_key', 'ListingKey', 'spark_id'], listingKey);
   }
   if (mlsNumber) {
-    setFirstMatchingKey(
-      ['mls_number', 'mls_id', 'ListingId', 'listing_number', 'listing_id', 'listing_ids', 'id'],
-      mlsNumber
-    );
+    setFirstMatchingKey(['mls_number', 'mls_id', 'ListingId', 'listing_number'], mlsNumber);
+  }
+  // Spark API / FlexMLS detail & photo endpoints typically expect the 26-digit Spark ID (listingKey)
+  // in listing_id / id when available, falling back to mlsNumber otherwise.
+  const preferredId = listingKey || mlsNumber;
+  if (preferredId) {
+    setFirstMatchingKey(['listing_id', 'listing_ids', 'id'], preferredId);
   }
   if (address) {
     setFirstMatchingKey(
@@ -1499,16 +1649,18 @@ async function queryLiveFlexmlsMcpSession({
   const detailByIdTool = discoveredTools.find(
     (t) =>
       t.name !== searchTool.name &&
+      !/open[_-]?house/i.test(t.name) &&
       /get[_-]?listing|listing[_-]?(?:detail|info|by[_-]?id)/i.test(t.name)
   );
 
-  const mediaOrDetailTool =
-    discoveredTools.find(
-      (t) =>
-        t.name !== searchTool.name &&
-        !/open[_-]?house/i.test(t.name) &&
-        /photo|media|image|gallery/i.test(t.name)
-    ) || detailByIdTool;
+  const dedicatedPhotoTool = discoveredTools.find(
+    (t) =>
+      t.name !== searchTool.name &&
+      !/open[_-]?house/i.test(t.name) &&
+      /photo|media|image|gallery/i.test(t.name)
+  );
+
+  const photoHydrationTools = [dedicatedPhotoTool, detailByIdTool].filter(Boolean);
 
   const openHouseTools = discoveredTools.filter((t) =>
     /open[_-]?house/i.test(`${t.name} ${t.description || ''}`)
@@ -1518,8 +1670,11 @@ async function queryLiveFlexmlsMcpSession({
   const ownActiveListings = [];
   const collectedOpenHouses = [];
 
+  const getListingMapKey = (item) =>
+    item.mls_number || item.listing_key || normalizeStreetAddress(item.address);
+
   const mergeInListing = (item, { isOwnListing = false } = {}) => {
-    const key = item.mls_number || item.listing_key || normalizeStreetAddress(item.address);
+    const key = getListingMapKey(item);
     const existing = byKey.get(key);
     if (!existing) {
       byKey.set(key, item);
@@ -1653,43 +1808,82 @@ async function queryLiveFlexmlsMcpSession({
     }
   }
 
-  // 4. Hydrate full accurate photo galleries if a separate media/detail tool is exposed and photos were omitted
-  if (mediaOrDetailTool) {
+  // 4. Hydrate full accurate photo galleries if a separate media or detail tool is exposed and photos were omitted
+  if (photoHydrationTools.length > 0) {
     const candidatesNeedingPhotos = Array.from(byKey.values())
-      .filter((l) => l.status === 'active' && (!l.has_mls_photos || l.photos.length <= 1) && l.mls_number)
-      .slice(0, 16);
+      .filter(
+        (l) =>
+          l.status === 'active' &&
+          (!l.has_mls_photos || (l.photos?.length || 0) <= 1) &&
+          (l.mls_number || l.listing_key)
+      )
+      .slice(0, 50);
 
-    const batchSize = 4;
+    const batchSize = 8;
     for (let i = 0; i < candidatesNeedingPhotos.length; i += batchSize) {
       const batch = candidatesNeedingPhotos.slice(i, i + batchSize);
       await Promise.allSettled(
         batch.map(async (listing) => {
-          const detailArgs = buildSearchToolArgs(mediaOrDetailTool, {
-            mlsNumber: listing.mls_number,
-            listingKey: listing.listing_key
-          });
-          const detailRes = await sendRpc('tools/call', {
-            name: mediaOrDetailTool.name,
-            arguments: detailArgs
-          });
-          const detailItems = extractListingsFromMcpResponse(detailRes);
-          for (const dItem of detailItems) {
-            mergeInListing(dItem);
-          }
+          const mapKey = getListingMapKey(listing);
 
-          // Also handle tools that return a raw array of Media/Photos objects directly
-          const rawPhotos = extractPhotosArrayFromRaw(
-            detailRes?.result?.structuredContent || detailRes?.result || {},
-            listing.address
-          );
-          if (rawPhotos.length > 0) {
-            const cur = byKey.get(listing.mls_number) || listing;
-            byKey.set(listing.mls_number || listing.listing_key, {
-              ...cur,
-              cover_image: rawPhotos[0].url,
-              has_mls_photos: true,
-              photos: rawPhotos
+          for (const tool of photoHydrationTools) {
+            // Attempt 1: prefer Spark 26-digit listing_key + mls_number
+            const primaryArgs = buildSearchToolArgs(tool, {
+              mlsNumber: listing.mls_number,
+              listingKey: listing.listing_key
             });
+
+            let extractedPhotos = [];
+            try {
+              const res1 = await sendRpc('tools/call', {
+                name: tool.name,
+                arguments: primaryArgs
+              });
+              for (const dItem of extractListingsFromMcpResponse(res1)) {
+                mergeInListing(dItem);
+              }
+              extractedPhotos = extractPhotosFromMcpResponse(res1, listing.address);
+            } catch {
+              // Fall through to alternate ID attempt
+            }
+
+            // Attempt 2: if tool took listing_id=listingKey and returned 0 photos, retry with mls_number
+            if (
+              extractedPhotos.length === 0 &&
+              listing.mls_number &&
+              listing.listing_key &&
+              listing.mls_number !== listing.listing_key
+            ) {
+              try {
+                const altArgs = buildSearchToolArgs(tool, {
+                  mlsNumber: listing.mls_number,
+                  listingKey: ''
+                });
+                if (JSON.stringify(altArgs) !== JSON.stringify(primaryArgs)) {
+                  const res2 = await sendRpc('tools/call', {
+                    name: tool.name,
+                    arguments: altArgs
+                  });
+                  for (const dItem of extractListingsFromMcpResponse(res2)) {
+                    mergeInListing(dItem);
+                  }
+                  extractedPhotos = extractPhotosFromMcpResponse(res2, listing.address);
+                }
+              } catch {
+                // Non-blocking
+              }
+            }
+
+            if (extractedPhotos.length > 0) {
+              const cur = byKey.get(mapKey) || listing;
+              byKey.set(mapKey, {
+                ...cur,
+                cover_image: extractedPhotos[0].url,
+                has_mls_photos: true,
+                photos: extractedPhotos
+              });
+              break;
+            }
           }
         })
       );
@@ -1819,7 +2013,7 @@ export async function fetchFlexmlsActiveListingsForMember({
   cache = null,
   fetchImpl = fetch,
   fubDealsOverride = null,
-  timeoutMs = 15000
+  timeoutMs = 28000
 } = {}) {
   const config = getFlexmlsRuntimeConfig(env);
 

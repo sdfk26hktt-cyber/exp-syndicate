@@ -9,6 +9,7 @@ import {
   createPerUserListingCache,
   extractListingsFromMcpResponse,
   extractOpenHousesFromMcpResponse,
+  extractPhotosFromMcpResponse,
   fetchFlexmlsActiveListingsForMember,
   getFlexmlsRuntimeConfig,
   inspectFlexmlsAuthBoundary,
@@ -889,5 +890,198 @@ test('Open House reconciliation detects matches, missing MLS entries, time misma
   const types = report.contradictions.map((c) => c.type).sort();
   assert.deepEqual(types, ['cancelled_still_on_mls', 'missing_on_mls', 'time_mismatch']);
 });
+
+test('photo hydration parses MCP content[].text Spark envelopes, extensionless -o URLs, and 26-digit Spark listing_key IDs', async () => {
+  // 1. Direct extractPhotosFromMcpResponse on stringified JSON inside content[].text
+  const contentTextPhotos = extractPhotosFromMcpResponse({
+    jsonrpc: '2.0',
+    id: 'ph-1',
+    result: {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            D: {
+              Results: [
+                {
+                  Id: 'p2',
+                  Order: 2,
+                  Primary: false,
+                  Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/202604120002-o',
+                  Caption: 'Living Room'
+                },
+                {
+                  Id: 'p1',
+                  Order: 1,
+                  Primary: true,
+                  Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/202604120001-o',
+                  Caption: 'Front View'
+                }
+              ]
+            }
+          })
+        }
+      ]
+    }
+  });
+  assert.equal(contentTextPhotos.length, 2);
+  assert.equal(
+    contentTextPhotos[0].url,
+    'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/202604120001-o'
+  );
+  assert.equal(contentTextPhotos[0].caption, 'Front View');
+
+  // 2. Object-valued PrimaryPhoto on listing summary
+  const singleObjPhotoListing = mapFlexmlsListing({
+    ListingId: '955001',
+    ListingKey: '20260412183402849201000000',
+    UnparsedAddress: '100 Main St, El Paso, TX 79901',
+    ListPrice: 310000,
+    PrimaryPhoto: {
+      Uri1280: 'https://cdn.resize.sparkplatform.com/ep/1280x1024/true/202604129999-o'
+    }
+  });
+  assert.equal(singleObjPhotoListing.has_mls_photos, true);
+  assert.equal(
+    singleObjPhotoListing.cover_image,
+    'https://cdn.resize.sparkplatform.com/ep/1280x1024/true/202604129999-o'
+  );
+
+  // 3. End-to-end live session hydrating omitted photos via get_listing_photos(listing_id = 26-digit Spark ID)
+  let photoToolListingIdArg = null;
+  const mockLiveFetch = async (_url, init) => {
+    const rpc = JSON.parse(init.body);
+    if (rpc.method === 'initialize') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return { jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' } };
+        }
+      };
+    }
+    if (rpc.method === 'notifications/initialized') {
+      return { ok: true, status: 202, headers: { get: () => null } };
+    }
+    if (rpc.method === 'tools/list') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              tools: [
+                {
+                  name: 'search_listings',
+                  inputSchema: { properties: { status: { type: 'string' } } }
+                },
+                {
+                  name: 'get_listing_photos',
+                  inputSchema: {
+                    properties: { listing_id: { type: 'string' } },
+                    required: ['listing_id']
+                  }
+                }
+              ]
+            }
+          };
+        }
+      };
+    }
+    if (rpc.method === 'tools/call' && rpc.params.name === 'search_listings') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    D: {
+                      Results: [
+                        {
+                          Id: '20260412183402849201000000',
+                          StandardFields: {
+                            ListingKey: '20260412183402849201000000',
+                            ListingId: '953519',
+                            StandardStatus: 'Active',
+                            ListPrice: 235000,
+                            UnparsedAddress: '5316 Nome Ave, El Paso, TX 79924'
+                            // No Photos array included in search summary!
+                          }
+                        }
+                      ]
+                    }
+                  })
+                }
+              ]
+            }
+          };
+        }
+      };
+    }
+    if (rpc.method === 'tools/call' && rpc.params.name === 'get_listing_photos') {
+      photoToolListingIdArg = rpc.params.arguments.listing_id;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify([
+                    {
+                      Order: 1,
+                      Primary: true,
+                      Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/nome-01-o'
+                    },
+                    {
+                      Order: 2,
+                      Primary: false,
+                      Uri1600: 'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/nome-02-o'
+                    }
+                  ])
+                }
+              ]
+            }
+          };
+        }
+      };
+    }
+    throw new Error(`Unexpected RPC: ${rpc.method}`);
+  };
+
+  const liveRes = await fetchFlexmlsActiveListingsForMember({
+    env: { FLEXMLS_MCP_ENABLED: 'true', FLEXMLS_MCP_MODE: 'live' },
+    authenticatedUser: { id: 'u1', email: 'brian@brianburds.com', role: 'admin' },
+    memberAccessToken: 'mock-live-token',
+    fubDealsOverride: [],
+    fetchImpl: mockLiveFetch
+  });
+
+  assert.equal(photoToolListingIdArg, '20260412183402849201000000');
+  assert.equal(liveRes.listings.length, 1);
+  assert.equal(liveRes.listings[0].has_mls_photos, true);
+  assert.equal(liveRes.listings[0].photos.length, 2);
+  assert.equal(
+    liveRes.listings[0].cover_image,
+    'https://cdn.resize.sparkplatform.com/ep/1600x1200/true/nome-01-o'
+  );
+});
+
 
 
