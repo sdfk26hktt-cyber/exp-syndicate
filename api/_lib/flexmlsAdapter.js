@@ -512,34 +512,90 @@ export function extractPhotosArrayFromRaw(fields = {}, fallbackLabel = 'Property
   return ordered;
 }
 
+function cleanUnmaskedString(val) {
+  if (val === null || val === undefined) return '';
+  const str = String(val).trim();
+  if (!str || /^\*+$/.test(str)) return '';
+  return str;
+}
+
+function extractSparkListingKey(raw = {}, fields = {}, mlsNumber = '') {
+  const candidates = [
+    raw?.ListingKey,
+    raw?.listing_key,
+    raw?.Id,
+    raw?.id,
+    fields?.ListingKey,
+    fields?.listing_key,
+    fields?.ListingKeyNumeric,
+    fields?.spark_id,
+    fields?.Key,
+    fields?.key,
+    fields?.Id,
+    fields?.id,
+    fields?._id
+  ];
+
+  for (const c of candidates) {
+    const str = cleanUnmaskedString(c);
+    if (!str || str === mlsNumber) continue;
+    // Accept 20-30 digit Spark keys, UUIDs, or explicit test keys >= 8 chars
+    if (/^(?:19|20)\d{18,28}$/.test(str) || str.length >= 8) {
+      return str;
+    }
+  }
+
+  const uriCandidates = [
+    raw?.ResourceUri,
+    raw?.resource_uri,
+    raw?.uri,
+    fields?.ResourceUri,
+    fields?.resource_uri,
+    fields?.uri
+  ];
+  for (const u of uriCandidates) {
+    const m = String(u || '').match(/\/listings\/([0-9]{20,30}|[0-9a-f-]{32,36})\b/i);
+    if (m && m[1] !== mlsNumber) return m[1];
+  }
+
+  // Deep scan all primitive values on raw and fields for a 26-digit Spark key (starts with 19 or 20)
+  for (const container of [raw, fields]) {
+    if (!container || typeof container !== 'object') continue;
+    for (const val of Object.values(container)) {
+      if (typeof val === 'string' || typeof val === 'number') {
+        const s = String(val).trim();
+        if (/^(?:19|20)\d{22,28}$/.test(s) && s !== mlsNumber) {
+          return s;
+        }
+      }
+    }
+  }
+
+  return '';
+}
+
 /**
  * Map a single FlexMLS / RESO StandardFields / Spark / MCP tool listing into the UI listing shape.
  */
 export function mapFlexmlsListing(raw = {}, { mlsSource = '', disclaimer = '' } = {}) {
   const nested =
     (raw.StandardFields && typeof raw.StandardFields === 'object' ? raw.StandardFields : null) ||
-    (raw.standard_fields && typeof raw.standard_fields === 'object' ? raw.standard_fields : null);
+    (raw.standard_fields && typeof raw.standard_fields === 'object' ? raw.standard_fields : null) ||
+    (raw.fields && typeof raw.fields === 'object' ? raw.fields : null) ||
+    (raw.attributes && typeof raw.attributes === 'object' ? raw.attributes : null);
   const fields = nested ? { ...raw, ...nested } : raw;
 
-  const mlsNumber = String(
-    fields.ListingId ||
-      fields.mls_number ||
-      fields.mls_id ||
-      fields.listing_id ||
-      fields.ListingNumber ||
-      fields.ListingKey ||
-      ''
-  ).trim();
-  const listingKey = String(
-    fields.ListingKey ||
-      fields.listing_key ||
-      raw.Id ||
-      raw.id ||
-      fields.Id ||
-      fields.id ||
-      mlsNumber ||
-      'item'
-  ).trim();
+  const mlsNumber =
+    cleanUnmaskedString(fields.ListingId) ||
+    cleanUnmaskedString(fields.MlsNumber) ||
+    cleanUnmaskedString(fields.MLSNumber) ||
+    cleanUnmaskedString(fields.mls_number) ||
+    cleanUnmaskedString(fields.mls_id) ||
+    cleanUnmaskedString(fields.listing_id) ||
+    cleanUnmaskedString(fields.ListingNumber) ||
+    '';
+
+  const listingKey = extractSparkListingKey(raw, fields, mlsNumber);
 
   const unitRaw = String(fields.UnitNumber || fields.unit_number || '').trim();
   const unitFormatted = unitRaw
@@ -704,9 +760,10 @@ export function mapFlexmlsListing(raw = {}, { mlsSource = '', disclaimer = '' } 
     .map((oh) => mapRawMlsOpenHouse(oh, baseParent))
     .filter((oh) => oh.date && oh.status === 'active');
 
+  const fallbackRowId = mlsNumber || listingKey || 'item';
   return {
-    id: `flexmls-${mlsNumber || listingKey}`,
-    sisu_listing_id: mlsNumber ? `MLS-${mlsNumber}` : `MLS-${listingKey}`,
+    id: `flexmls-${fallbackRowId}`,
+    sisu_listing_id: mlsNumber ? `MLS-${mlsNumber}` : `MLS-${fallbackRowId}`,
     mls_number: mlsNumber,
     listing_key: listingKey,
     data_source: 'flexmls_mcp',
@@ -930,6 +987,11 @@ function isListingLikeObject(obj) {
       k
     )
   );
+  const hasBothKeyAndId =
+    keys.some((k) => /^(ListingKey|listing_key|Id|id|spark_id)$/i.test(k)) &&
+    keys.some((k) => /^(ListingId|MlsNumber|mls_number|mls_id|listing_id)$/i.test(k));
+  if (hasBothKeyAndId) return true;
+
   return hasIdOrAddr && hasPriceOrSpecs;
 }
 
@@ -985,26 +1047,39 @@ function unwrapListingRecords(container, depth = 0) {
  */
 export function parseMarkdownListingsFromText(rawText) {
   if (!rawText || typeof rawText !== 'string') return [];
-  if (!/\$[\d,]{4,}/.test(rawText)) return [];
+  if (
+    !/\$[\d,]{4,}/.test(rawText) &&
+    !/\b(?:ListingKey|listing_key|(?:19|20)\d{24})\b/i.test(rawText)
+  ) {
+    return [];
+  }
 
   // Split into sections by horizontal rules, numbered headings, or bold/heading MLS blocks
-  const sections = rawText
-    .split(/\n(?=#{1,4}\s|\*\*\d+\.\s|---\s*\n|\d+\.\s+\*\*)/g)
+  const rawSections = rawText
+    .split(/\n(?=#{1,4}\s|\*\*\d+\.\s|---\s*\n|\d+\.\s+\*\*|[-*]\s+\*\*)/g)
     .map((s) => s.trim())
-    .filter((s) => /\$[\d,]{4,}/.test(s));
+    .filter(Boolean);
+
+  const sections = rawSections.length > 0 ? rawSections : [rawText];
 
   const results = [];
   for (const block of sections) {
+    const keyMatch =
+      block.match(
+        /(?:Listing[\s_-]*Key|Spark[\s_-]*ID|\bKey)\s*[:#-]?\s*([A-Za-z0-9-]{15,40})/i
+      ) || block.match(/\b((?:19|20)\d{22,28})\b/);
     const mlsMatch =
       block.match(/(?:MLS\s*#?|Listing\s*(?:ID|Number|#))\s*[:#-]?\s*([A-Za-z0-9-]{4,20})/i) ||
       block.match(/\bMLS\s+([0-9]{5,10})\b/i);
     const priceMatch = block.match(/\$\s*([\d,]{4,12})/);
-    if (!mlsMatch && !priceMatch) continue;
+    if (!mlsMatch && !priceMatch && !keyMatch) continue;
 
     const addrMatch =
       block.match(/(?:Address|Property|Location)\s*:\s*([^\n|*]+)/i) ||
-      block.match(/(?:^|\n)[#*\s\d.]*([0-9]{2,6}\s+[A-Za-z0-9\s.,#-]+,\s*[A-Za-z\s]+,\s*[A-Z]{2}\s*\d{5})/m);
-    if (!addrMatch) continue;
+      block.match(
+        /(?:^|\n)[#*\s\d.-]*([0-9]{2,6}\s+[A-Za-z0-9\s.,#-]+,\s*[A-Za-z\s]+,\s*[A-Z]{2}\s*\d{5})/m
+      );
+    if (!addrMatch && !(keyMatch && mlsMatch)) continue;
 
     const bedsMatch = block.match(/(\d+(?:\.\d+)?)\s*(?:bed(?:room)?s?|bd|br)\b/i);
     const bathsMatch = block.match(/(\d+(?:\.\d+)?)\s*(?:bath(?:room)?s?|ba)\b/i);
@@ -1029,8 +1104,9 @@ export function parseMarkdownListingsFromText(rawText) {
     }
 
     const mappedItem = mapFlexmlsListing({
+      ListingKey: keyMatch ? keyMatch[1].trim() : '',
       ListingId: mlsMatch ? mlsMatch[1].trim() : '',
-      UnparsedAddress: addrMatch[1].replace(/\*\*/g, '').trim(),
+      UnparsedAddress: addrMatch ? addrMatch[1].replace(/\*\*/g, '').trim() : '',
       ListPrice: priceMatch ? Number(priceMatch[1].replace(/,/g, '')) : 0,
       BedroomsTotal: bedsMatch ? Number(bedsMatch[1]) : 0,
       BathroomsTotalDecimal: bathsMatch ? Number(bathsMatch[1]) : 0,
@@ -1781,6 +1857,9 @@ function buildSearchToolArgs(
     mlsNumber = '',
     mlsNumbers = [],
     listingKey = '',
+    page = null,
+    selectFields = '',
+    propertyTypeCodes = null,
     preferOpenHouses = false,
     omitDefaultStatusFilter = false
   } = {}
@@ -1842,6 +1921,15 @@ function buildSearchToolArgs(
     );
   }
   setFirstMatchingKey(['limit', 'page_size', 'per_page', 'top', '_limit', 'max_results'], 25);
+  if (page !== null && page !== undefined) {
+    setFirstMatchingKey(['_page', 'page'], page);
+  }
+  if (selectFields) {
+    setFirstMatchingKey(['_select', 'select', 'fields'], selectFields);
+  }
+  if (propertyTypeCodes) {
+    setFirstMatchingKey(['property_type_codes', 'PropertyType'], propertyTypeCodes);
+  }
 
   // Enable photo + open house expansion whenever the tool schema supports it
   setFirstMatchingKey(
@@ -1953,12 +2041,16 @@ function buildSearchToolArgs(
   for (const reqKey of requiredList) {
     if (args[reqKey] !== undefined) continue;
     const def = props[reqKey] || {};
+    const itemEnum = Array.isArray(def.items?.enum) ? def.items.enum : null;
     if (/city/i.test(reqKey)) args[reqKey] = city || 'El Paso';
     else if (/state/i.test(reqKey)) args[reqKey] = state || 'TX';
-    else if (/status/i.test(reqKey)) args[reqKey] = coerceForProp(def, 'Active');
+    else if (/status/i.test(reqKey))
+      args[reqKey] = coerceForProp(def, itemEnum?.[0] || def.enum?.[0] || 'Active', reqKey);
     else if (/query|prompt|search/i.test(reqKey)) args[reqKey] = queryStr;
+    else if (/property_type_code/i.test(reqKey))
+      args[reqKey] = coerceForProp(def, itemEnum?.[0] || def.enum?.[0] || 'A', reqKey);
     else if (/property_type|class/i.test(reqKey))
-      args[reqKey] = coerceForProp(def, def.enum?.[0] || 'Residential');
+      args[reqKey] = coerceForProp(def, itemEnum?.[0] || def.enum?.[0] || 'Residential', reqKey);
     else if (def.default !== undefined) args[reqKey] = def.default;
   }
 
@@ -2031,12 +2123,6 @@ function buildOpenHouseToolArgs(
 
   if (listingKey) {
     setFirstMatchingKey(['listing_key', 'ListingKey', 'spark_id'], listingKey);
-  } else if (mlsNumber) {
-    // Fallback if only mlsNumber is available and tool requires listing_key
-    const reqSet = new Set(requiredList.map((r) => String(r).toLowerCase()));
-    if (reqSet.has('listing_key') || reqSet.has('spark_id')) {
-      setFirstMatchingKey(['listing_key', 'ListingKey', 'spark_id'], mlsNumber);
-    }
   }
   if (mlsNumber) {
     setFirstMatchingKey(['mls_number', 'mls_id', 'ListingId', 'listing_number'], mlsNumber);
@@ -2400,6 +2486,7 @@ async function queryLiveFlexmlsMcpSession({
   });
 
   const openHouseTraces = [];
+  const searchTraces = [];
 
   const byKey = new Map();
   const ownActiveListings = [];
@@ -2419,23 +2506,30 @@ async function queryLiveFlexmlsMcpSession({
         existing.mls_open_houses,
         item.mls_open_houses
       );
+      const bestKey = existing.listing_key || item.listing_key || '';
       if (!existing.has_mls_photos && item.has_mls_photos) {
         byKey.set(key, {
           ...existing,
           ...item,
+          listing_key: bestKey,
           mls_open_houses: mergedOpenHouses
         });
       } else if ((item.photos?.length || 0) > (existing.photos?.length || 0)) {
         byKey.set(key, {
           ...existing,
+          listing_key: bestKey,
           photos: item.photos,
           cover_image: item.cover_image,
           has_mls_photos: item.has_mls_photos,
           mls_open_houses: mergedOpenHouses
         });
-      } else if (mergedOpenHouses.length > (existing.mls_open_houses?.length || 0)) {
+      } else if (
+        mergedOpenHouses.length > (existing.mls_open_houses?.length || 0) ||
+        (!existing.listing_key && item.listing_key)
+      ) {
         byKey.set(key, {
           ...existing,
+          listing_key: bestKey,
           mls_open_houses: mergedOpenHouses
         });
       }
@@ -2448,29 +2542,74 @@ async function queryLiveFlexmlsMcpSession({
     }
   };
 
-  // 2. Pull member's own active listings first if a dedicated tool (e.g. ListingsMyListings) is exposed
+  // 2. Pull member's own active listings first (pages 1..2 when 25 returned) + _select ListingKey hydration if omitted
   if (myListingsTool) {
+    const mySupportsSelect = Boolean(myListingsTool?.inputSchema?.properties?._select);
+    const mySupportsPage = Boolean(myListingsTool?.inputSchema?.properties?._page);
     try {
-      const ownArgs = buildSearchToolArgs(myListingsTool, { omitDefaultStatusFilter: true });
-      const ownRes = await sendRpc('tools/call', {
-        name: myListingsTool.name,
-        arguments: ownArgs
-      });
-      const parsedOwn = extractListingsFromMcpResponse(ownRes);
-      callTraces.push({
-        tool: myListingsTool.name,
-        argsKeys: Object.keys(ownArgs),
-        extractedCount: parsedOwn.length,
-        output: summarizeMcpOutput(ownRes)
-      });
-      for (const item of parsedOwn) {
-        mergeInListing(item, { isOwnListing: true });
+      for (let pg = 1; pg <= (mySupportsPage ? 2 : 1); pg++) {
+        const ownArgs = buildSearchToolArgs(myListingsTool, {
+          omitDefaultStatusFilter: true,
+          page: mySupportsPage ? pg : null
+        });
+        const ownRes = await sendRpc('tools/call', {
+          name: myListingsTool.name,
+          arguments: ownArgs
+        });
+        const parsedOwn = extractListingsFromMcpResponse(ownRes);
+        searchTraces.push({
+          step: `my_listings_p${pg}`,
+          tool: myListingsTool.name,
+          argsKeys: Object.keys(ownArgs),
+          extracted: parsedOwn.length,
+          withSparkKey: parsedOwn.filter((i) => Boolean(i.listing_key)).length,
+          ...summarizeResponseShape(ownRes)
+        });
+        callTraces.push({
+          tool: myListingsTool.name,
+          argsKeys: Object.keys(ownArgs),
+          extractedCount: parsedOwn.length,
+          output: summarizeMcpOutput(ownRes)
+        });
+        for (const item of parsedOwn) {
+          mergeInListing(item, { isOwnListing: true });
+        }
+        // If default _select omitted ListingKey, explicitly fetch ListingKey,ListingId
+        if (mySupportsSelect && parsedOwn.length > 0 && parsedOwn.every((i) => !i.listing_key)) {
+          try {
+            const keyArgs = buildSearchToolArgs(myListingsTool, {
+              omitDefaultStatusFilter: true,
+              page: mySupportsPage ? pg : null,
+              selectFields: 'ListingKey,ListingId'
+            });
+            const keyRes = await sendRpc('tools/call', {
+              name: myListingsTool.name,
+              arguments: keyArgs
+            });
+            const keyItems = extractListingsFromMcpResponse(keyRes);
+            searchTraces.push({
+              step: `my_listings_keys_p${pg}`,
+              tool: myListingsTool.name,
+              extracted: keyItems.length,
+              withSparkKey: keyItems.filter((i) => Boolean(i.listing_key)).length,
+              ...summarizeResponseShape(keyRes)
+            });
+            for (const ki of keyItems) {
+              mergeInListing(ki, { isOwnListing: true });
+            }
+          } catch {
+            // Non-blocking
+          }
+        }
+        if (parsedOwn.length < 25) break;
       }
     } catch (ownErr) {
       if (ownErr.code === 'FLEXMLS_UNAUTHORIZED') throw ownErr;
+      const safeOwnErr = redactSensitiveText(ownErr?.message || 'Tool failed');
+      searchTraces.push({ step: 'my_listings', tool: myListingsTool.name, error: safeOwnErr });
       callTraces.push({
         tool: myListingsTool.name,
-        error: redactSensitiveText(ownErr?.message || 'Tool failed')
+        error: safeOwnErr
       });
     }
   }
@@ -2554,14 +2693,24 @@ async function queryLiveFlexmlsMcpSession({
       searchTool?.inputSchema?.properties?._filter ||
         searchTool?.inputSchema?.properties?.filter_expression
     );
+    const searchSupportsSelect = Boolean(searchTool?.inputSchema?.properties?._select);
+    const searchHasPropTypeCodes = Boolean(
+      searchTool?.inputSchema?.properties?.property_type_codes
+    );
+
+    const needsMlsResolution = (mlsId) => {
+      const existing = byKey.get(mlsId);
+      return !existing || !existing.listing_key;
+    };
+
     const wantedMlsSet = new Set();
     for (const d of activeFubDeals) {
       const m = String(d?.customMlsNumber || '').trim();
-      if (m && !byKey.has(m)) wantedMlsSet.add(m);
+      if (m && needsMlsResolution(m)) wantedMlsSet.add(m);
     }
     for (const stub of uniqueBookedTargets) {
       const m = String(stub?.mls_number || '').trim();
-      if (m && !byKey.has(m)) wantedMlsSet.add(m);
+      if (m && needsMlsResolution(m)) wantedMlsSet.add(m);
     }
     const wantedMlsList = Array.from(wantedMlsSet).slice(0, 40);
 
@@ -2573,42 +2722,101 @@ async function queryLiveFlexmlsMcpSession({
       }
 
       await Promise.allSettled(
-        chunks.map(async (chunk) => {
-          const batchArgs = buildSearchToolArgs(searchTool, { mlsNumbers: chunk });
-          try {
+        chunks.map(async (chunk, cIdx) => {
+          const runChunkSearch = async ({ propertyTypeCodes = null, selectFields = '' } = {}) => {
+            const batchArgs = buildSearchToolArgs(searchTool, {
+              mlsNumbers: chunk,
+              propertyTypeCodes,
+              selectFields
+            });
             const batchRes = await sendRpc('tools/call', {
               name: searchTool.name,
               arguments: batchArgs
             });
             const items = extractListingsFromMcpResponse(batchRes);
-            callTraces.push({
-              tool: searchTool.name,
-              argsKeys: Object.keys(batchArgs),
-              extractedCount: items.length,
-              output: summarizeMcpOutput(batchRes)
-            });
+            if (searchTraces.length < 10) {
+              searchTraces.push({
+                step: selectFields ? `batch_keys_${cIdx}` : `batch_mls_${cIdx}`,
+                tool: searchTool.name,
+                argsKeys: Object.keys(batchArgs),
+                extracted: items.length,
+                withSparkKey: items.filter((i) => Boolean(i.listing_key)).length,
+                ...summarizeResponseShape(batchRes)
+              });
+            }
             for (const item of items) {
               const isBooked = uniqueBookedTargets.some((s) => samePropertyTarget(item, s));
               mergeInListing(item, { isBookedListing: isBooked });
             }
+            return items;
+          };
+
+          try {
+            let items = await runChunkSearch();
+            if (items.length === 0 && searchHasPropTypeCodes) {
+              items = await runChunkSearch({ propertyTypeCodes: ['A'] });
+            }
+            if (
+              searchSupportsSelect &&
+              items.length > 0 &&
+              items.every((i) => !i.listing_key)
+            ) {
+              await runChunkSearch({ selectFields: 'ListingKey,ListingId' });
+            }
           } catch (batchErr) {
             if (batchErr.code === 'FLEXMLS_UNAUTHORIZED') throw batchErr;
-            // Fallback to individual single-MLS lookups if Or syntax wasn't accepted
-            await Promise.allSettled(
-              chunk.map(async (singleId) => {
-                const sArgs = buildSearchToolArgs(detailByIdTool || searchTool, {
-                  mlsNumber: singleId
-                });
-                const sRes = await sendRpc('tools/call', {
-                  name: (detailByIdTool || searchTool).name,
-                  arguments: sArgs
-                });
-                for (const item of extractListingsFromMcpResponse(sRes)) {
-                  const isBooked = uniqueBookedTargets.some((s) => samePropertyTarget(item, s));
-                  mergeInListing(item, { isBookedListing: isBooked });
+            if (searchTraces.length < 10) {
+              searchTraces.push({
+                step: `batch_mls_${cIdx}`,
+                tool: searchTool.name,
+                error: redactSensitiveText(batchErr?.message || 'Batch search failed')
+              });
+            }
+            // Retry with property_type_codes=['A'] if batch failed due to required property_type_codes
+            let retryWorked = false;
+            if (searchHasPropTypeCodes) {
+              try {
+                const retryItems = await runChunkSearch({ propertyTypeCodes: ['A'] });
+                retryWorked = retryItems.length > 0;
+                if (
+                  searchSupportsSelect &&
+                  retryItems.length > 0 &&
+                  retryItems.every((i) => !i.listing_key)
+                ) {
+                  await runChunkSearch({
+                    propertyTypeCodes: ['A'],
+                    selectFields: 'ListingKey,ListingId'
+                  });
                 }
-              })
-            );
+              } catch (retryErr) {
+                if (searchTraces.length < 10) {
+                  searchTraces.push({
+                    step: `batch_mls_retry_${cIdx}`,
+                    tool: searchTool.name,
+                    error: redactSensitiveText(retryErr?.message || 'Retry failed')
+                  });
+                }
+              }
+            }
+            if (!retryWorked) {
+              // Fallback to individual single-MLS lookups if Or syntax wasn't accepted
+              await Promise.allSettled(
+                chunk.map(async (singleId) => {
+                  const sArgs = buildSearchToolArgs(detailByIdTool || searchTool, {
+                    mlsNumber: singleId,
+                    propertyTypeCodes: searchHasPropTypeCodes ? ['A'] : null
+                  });
+                  const sRes = await sendRpc('tools/call', {
+                    name: (detailByIdTool || searchTool).name,
+                    arguments: sArgs
+                  });
+                  for (const item of extractListingsFromMcpResponse(sRes)) {
+                    const isBooked = uniqueBookedTargets.some((s) => samePropertyTarget(item, s));
+                    mergeInListing(item, { isBookedListing: isBooked });
+                  }
+                })
+              );
+            }
           }
         })
       );
@@ -2744,6 +2952,15 @@ async function queryLiveFlexmlsMcpSession({
           const mapKey = getListingMapKey(listing);
 
           for (const tool of photoHydrationTools) {
+            const toolReq = Array.isArray(tool?.inputSchema?.required)
+              ? tool.inputSchema.required
+              : [];
+            if (
+              toolReq.some((r) => /^listing_key$/i.test(String(r))) &&
+              !listing.listing_key
+            ) {
+              continue;
+            }
             // Attempt 1: prefer Spark 26-digit listing_key + mls_number
             const primaryArgs = buildSearchToolArgs(tool, {
               mlsNumber: listing.mls_number,
@@ -2894,12 +3111,29 @@ async function queryLiveFlexmlsMcpSession({
 
     // 5b. Targeted per-property open house lookup for booked/active listings still missing open houses
     if (requiresListingId || supportsTargetedLookup) {
+      const requiresSparkKeyOnly =
+        ohRequired.some((r) => /^(listing_key|spark_id)$/i.test(String(r))) &&
+        !ohPropKeys.some((k) => /^(mls_number|mls_id|ListingId)$/i.test(k));
+
       const targetsNeedingOh = (
         requiresListingId
           ? prioritizedTargets
           : prioritizedTargets.filter((t) => t._isBookedTarget && !hasOpenHouseForTarget(t))
       )
-        .filter((t) => !hasOpenHouseForTarget(t) && (t.mls_number || t.listing_key || t.address))
+        .filter((t) => {
+          if (hasOpenHouseForTarget(t)) return false;
+          if (requiresSparkKeyOnly && !t.listing_key) {
+            if (openHouseTraces.length < 12) {
+              openHouseTraces.push({
+                step: 'skipped_no_spark_key',
+                tool: ohTool.name,
+                mls: t.mls_number || null
+              });
+            }
+            return false;
+          }
+          return Boolean(t.mls_number || t.listing_key || t.address);
+        })
         .slice(0, 36);
 
       const batchSize = 8;
@@ -3169,6 +3403,10 @@ async function queryLiveFlexmlsMcpSession({
     required: Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : []
   }));
 
+  const resolvedListingKeysCount = Array.from(byKey.values()).filter((l) =>
+    Boolean(l.listing_key)
+  ).length;
+
   return {
     allMapped: Array.from(byKey.values()),
     ownActiveListings,
@@ -3177,6 +3415,8 @@ async function queryLiveFlexmlsMcpSession({
     discoveredToolNames: discoveredTools.map((t) => t.name),
     openHouseToolNames: openHouseTools.map((t) => t.name),
     toolSchemas,
+    searchTraces,
+    resolvedListingKeysCount,
     openHouseTraces,
     callTraces
   };
@@ -3218,7 +3458,7 @@ export async function fetchFlexmlsActiveListingsForMember({
     throw err;
   }
 
-  const cacheScope = `v4:${config.mode}:${fixtureScenario}`;
+  const cacheScope = `v5:${config.mode}:${fixtureScenario}`;
   if (cache && !forceRefresh) {
     const cached = cache.get(authenticatedUser, cacheScope);
     if (cached) {
@@ -3347,6 +3587,8 @@ export async function fetchFlexmlsActiveListingsForMember({
       discoveredToolNames,
       openHouseToolNames,
       toolSchemas,
+      searchTraces,
+      resolvedListingKeysCount,
       openHouseTraces,
       callTraces
     } = await queryLiveFlexmlsMcpSession({
@@ -3392,6 +3634,8 @@ export async function fetchFlexmlsActiveListingsForMember({
         discoveredTools: discoveredToolNames || [],
         openHouseTools: openHouseToolNames || [],
         toolSchemas: toolSchemas || [],
+        searchTraces: searchTraces || [],
+        resolvedListingKeysCount: resolvedListingKeysCount ?? 0,
         openHouseTraces: openHouseTraces || [],
         totalMlsOpenHouses: safeOpenHouses.length,
         upcomingBookingsChecked: upcomingBookings.length + (bookedMlsNumbers?.length || 0)

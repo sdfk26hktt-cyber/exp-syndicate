@@ -290,9 +290,35 @@ const AdminOpenHouseSection = ({
               <div style={{ marginTop: '0.25rem' }}>
                 <strong>Open House Tools Matched:</strong>{' '}
                 {(flexmlsState.openHouseSyncMeta.openHouseTools || []).join(', ') || 'none'} ·{' '}
+                <strong>Spark Keys Resolved:</strong>{' '}
+                {flexmlsState.openHouseSyncMeta.resolvedListingKeysCount ?? 0} ·{' '}
                 <strong>MLS Open Houses Extracted:</strong>{' '}
                 {flexmlsState.openHouseSyncMeta.totalMlsOpenHouses ?? 0}
               </div>
+              {Array.isArray(flexmlsState.openHouseSyncMeta.searchTraces) &&
+                flexmlsState.openHouseSyncMeta.searchTraces.length > 0 && (
+                  <div style={{ marginTop: '0.35rem' }}>
+                    <strong>Listing Search Trace:</strong>
+                    <ul style={{ margin: '0.2rem 0 0 1.1rem', padding: 0 }}>
+                      {flexmlsState.openHouseSyncMeta.searchTraces.map((st, idx) => (
+                        <li key={idx}>
+                          {st.step}: {st.tool}
+                          {st.argsKeys ? ` args=[${st.argsKeys.join(',')}]` : ''}
+                          {' -> '}
+                          {st.error
+                            ? `ERR: ${st.error}`
+                            : st.hasError
+                              ? `MCP_ERR: ${st.errorMessage || 'true'}`
+                              : `extracted=${st.extracted ?? 0} (withSparkKey=${
+                                  st.withSparkKey ?? 0
+                                })`}
+                          {st.topKeys ? ` topKeys=[${st.topKeys.join(',')}]` : ''}
+                          {st.sampleItemKeys ? ` itemKeys=[${st.sampleItemKeys.join(',')}]` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               {Array.isArray(flexmlsState.openHouseSyncMeta.openHouseTraces) &&
                 flexmlsState.openHouseSyncMeta.openHouseTraces.length > 0 && (
                   <div style={{ marginTop: '0.35rem' }}>

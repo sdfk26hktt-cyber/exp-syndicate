@@ -1599,12 +1599,14 @@ test('Exact production FlexMLS MCP tool suite: enforces _limit<=25, skips Metada
 
       if (name === 'ListingsListingSearch') {
         const f = String(args._filter || '');
+        const sel = String(args._select || '');
+        const includeKey = sel.includes('ListingKey');
         const matchedResults = [];
         if (f.includes("'955257'")) {
+          // Simulate default _select omitting ListingKey until _select='ListingKey,ListingId' is requested
           matchedResults.push({
-            Id: '20260501000095525700000000',
             StandardFields: {
-              ListingKey: '20260501000095525700000000',
+              ...(includeKey ? { ListingKey: '20260501000095525700000000' } : { ListingKey: '********' }),
               ListingId: '955257',
               MlsStatus: 'Active',
               ListPrice: 210000,
@@ -1614,9 +1616,8 @@ test('Exact production FlexMLS MCP tool suite: enforces _limit<=25, skips Metada
         }
         if (f.includes("StreetNumber Eq '5304'") && f.includes("StreetName Eq 'Cornell'")) {
           matchedResults.push({
-            Id: '20260501000095600000000000',
+            ResourceUri: '/v1/listings/20260501000095600000000000',
             StandardFields: {
-              ListingKey: '20260501000095600000000000',
               ListingId: '956000',
               MlsStatus: 'Active',
               ListPrice: 265000,
@@ -1664,6 +1665,23 @@ test('Exact production FlexMLS MCP tool suite: enforces _limit<=25, skips Metada
       }
 
       if (name === 'ListingsListOpenHouses') {
+        if (!/^\d{26}$/.test(String(args.listing_key || ''))) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            async json() {
+              return {
+                jsonrpc: '2.0',
+                id: rpc.id,
+                result: {
+                  isError: true,
+                  content: [{ type: 'text', text: `Error: ${args.listing_key} is not in the proper format` }]
+                }
+              };
+            }
+          };
+        }
         const ohByKey = {
           '20260501000095525700000000': [
             {
