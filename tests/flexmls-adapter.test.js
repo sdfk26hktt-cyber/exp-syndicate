@@ -1172,6 +1172,27 @@ test('Spark Public Open House shapes, multi-line Markdown, RESO UTC timestamps, 
   assert.equal(resoUtcOpenHouses[0].start_time, '15:30');
   assert.equal(resoUtcOpenHouses[0].end_time, '17:30');
 
+  // 2b. Space-separated datetime strings & { start, end } objects
+  const spaceDtOpenHouses = extractOpenHousesFromMcpResponse({
+    jsonrpc: '2.0',
+    id: 'oh-space-dt',
+    result: {
+      structuredContent: {
+        open_houses: [
+          {
+            mls_number: '953201',
+            start: '2026-12-17 13:00:00',
+            end: '12/17/2026 3:00 PM'
+          }
+        ]
+      }
+    }
+  });
+  assert.equal(spaceDtOpenHouses.length, 1);
+  assert.equal(spaceDtOpenHouses[0].date, '2026-12-17');
+  assert.equal(spaceDtOpenHouses[0].start_time, '13:00');
+  assert.equal(spaceDtOpenHouses[0].end_time, '15:00');
+
   // 3. End-to-end live session: broad search_open_houses misses 955625 (pagination/other city),
   // so Step 5b runs targeted per-booking lookup by mls_number/listing_id and Step 5c hydrates detail open houses for 955257!
   const calledOhArgs = [];
@@ -1396,7 +1417,7 @@ test('Spark Public Open House shapes, multi-line Markdown, RESO UTC timestamps, 
   const upcomingApprovedBookings = [
     {
       id: 'book-gibbs',
-      listing_id: 'MLS-955625',
+      listing_id: 'fub-sisu-gibbs',
       listing_address: '158 Gibbs Street El Paso, TX 79907',
       agent_name: 'Stephen Tibbs',
       date: '2026-12-16',
@@ -1406,7 +1427,7 @@ test('Spark Public Open House shapes, multi-line Markdown, RESO UTC timestamps, 
     },
     {
       id: 'book-lolo',
-      listing_id: 'MLS-955257',
+      listing_id: 'fub-sisu-lolo',
       listing_address: '4624 Lolo Caldera Way, El Paso, TX 79938',
       agent_name: 'Jesus Alejandro Vega',
       date: '2026-12-17',
@@ -1422,13 +1443,16 @@ test('Spark Public Open House shapes, multi-line Markdown, RESO UTC timestamps, 
     memberAccessToken: 'mock-live-token',
     fubDealsOverride: [],
     bookingsOverride: upcomingApprovedBookings,
+    bookedMlsNumbers: ['955625', '955257'],
     fetchImpl: mockSessionFetch
   });
 
-  // Broad limit clamped to schema maximum (50), and targeted mls_number lookup executed
+  // Broad limit clamped to schema maximum (50), and targeted mls_number lookup executed without extra date/address filters
   assert.ok(calledOhArgs.some((a) => a.limit === 50 && !a.mls_number));
-  assert.ok(calledOhArgs.some((a) => a.mls_number === '955625'));
+  assert.ok(calledOhArgs.some((a) => a.mls_number === '955625' && !a.start_date));
   assert.equal(livePayload.openHouses.length, 2);
+  assert.equal(livePayload.openHouseSyncMeta.toolSchemas.length, 3);
+  assert.ok(livePayload.openHouseSyncMeta.openHouseTraces.length > 0);
 
   const reconciliation = reconcileOpenHousesWithMls({
     bookings: upcomingApprovedBookings,

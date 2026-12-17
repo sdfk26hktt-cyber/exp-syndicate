@@ -308,6 +308,11 @@ export const OpenHouseProvider = ({ children }) => {
     bookingsRef.current = bookings;
   }, [bookings]);
 
+  const listingsRef = useRef(listings);
+  useEffect(() => {
+    listingsRef.current = listings;
+  }, [listings]);
+
   const inFlightRefreshRef = useRef(false);
   const lastSilentRefreshAtRef = useRef(0);
 
@@ -892,6 +897,30 @@ export const OpenHouseProvider = ({ children }) => {
         const params = new URLSearchParams();
         if (scenario && scenario !== 'active') params.set('scenario', scenario);
         if (forceRefresh) params.set('refresh', '1');
+
+        // Pass MLS numbers of upcoming approved/pending Syndicate bookings so the server can explicitly check them
+        const curBookings = bookingsRef.current || [];
+        const curListings = listingsRef.current || [];
+        const bookedMlsSet = new Set();
+        for (const b of curBookings) {
+          if (!b || (b.status !== 'approved' && b.status !== 'pending')) continue;
+          const linked = curListings.find(
+            (l) => l && (l.id === b.listing_id || l.sisu_listing_id === b.listing_id)
+          );
+          const mls =
+            b.mls_number ||
+            linked?.mls_number ||
+            (String(linked?.sisu_listing_id || '').startsWith('MLS-')
+              ? String(linked.sisu_listing_id).replace(/^MLS-/i, '')
+              : String(b.listing_id || '').startsWith('MLS-')
+                ? String(b.listing_id).replace(/^MLS-/i, '')
+                : '');
+          if (mls) bookedMlsSet.add(String(mls).trim());
+        }
+        if (bookedMlsSet.size > 0) {
+          params.set('mls_numbers', Array.from(bookedMlsSet).slice(0, 25).join(','));
+        }
+
         const qs = params.toString() ? `?${params.toString()}` : '';
 
         const res = await fetch(`/api/flexmls/listings${qs}`, {

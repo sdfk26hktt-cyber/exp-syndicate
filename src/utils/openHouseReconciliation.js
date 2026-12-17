@@ -147,8 +147,17 @@ export function normalizeTime24(rawTime) {
     return `${isoTimeMatch[1]}:${isoTimeMatch[2]}`;
   }
 
+  // Strip leading date prefix when separated by space/comma, e.g. "2026-12-16 13:00:00" or "12/16/2026 1:00 PM"
+  const strippedDatePrefix = str
+    .replace(/^\d{4}-\d{2}-\d{2}[,\s]+/, '')
+    .replace(/^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}[,\s]+/, '')
+    .replace(/^(?:[A-Za-z]+,?\s+)?[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}[,\s]+/, '')
+    .trim();
+
   // 12-hour format e.g. "1:00 PM", "1pm", "12:30 p.m."
-  const ampmMatch = str.match(/^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*([AaPp])\.?[Mm]\.?$/);
+  const ampmMatch = strippedDatePrefix.match(
+    /^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*([AaPp])\.?[Mm]\.?$/
+  );
   if (ampmMatch) {
     let h = parseInt(ampmMatch[1], 10);
     const m = ampmMatch[2] ? parseInt(ampmMatch[2], 10) : 0;
@@ -159,7 +168,7 @@ export function normalizeTime24(rawTime) {
   }
 
   // 24-hour format e.g. "13:00" or "13:00:00"
-  const h24Match = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?/);
+  const h24Match = strippedDatePrefix.match(/^(\d{1,2}):(\d{2})(?::\d{2})?/);
   if (h24Match) {
     return `${h24Match[1].padStart(2, '0')}:${h24Match[2]}`;
   }
@@ -250,35 +259,61 @@ export function mapRawMlsOpenHouse(raw = {}, parentListing = null) {
       fields.public_open_house_date ||
       fields.event_date ||
       fields.date ||
+      fields.day ||
       fields.OpenHouseStartTimestamp ||
+      fields.OpenHouseStart ||
+      fields.open_house_start ||
+      fields.StartDateTime ||
+      fields.start_datetime ||
       fields.StartTimestamp ||
       fields.start_timestamp ||
+      fields.starts_at ||
+      fields.start_at ||
       fields.OpenHouseStartTime ||
       fields.StartTime ||
       fields.start_time ||
-      fields.startTime
+      fields.startTime ||
+      fields.start
   );
 
   let startTime = normalizeTime24(
     fields.OpenHouseStartTime ||
       fields.OpenHouseStartTimestamp ||
+      fields.OpenHouseStart ||
+      fields.open_house_start ||
       fields.PublicOpenHouseStartTime ||
+      fields.StartDateTime ||
+      fields.start_datetime ||
       fields.StartTimestamp ||
       fields.StartTime ||
       fields.start_time ||
       fields.startTime ||
       fields.start_timestamp ||
+      fields.starts_at ||
+      fields.start_at ||
+      fields.from_time ||
+      fields.from ||
+      fields.start ||
       ''
   );
   let endTime = normalizeTime24(
     fields.OpenHouseEndTime ||
       fields.OpenHouseEndTimestamp ||
+      fields.OpenHouseEnd ||
+      fields.open_house_end ||
       fields.PublicOpenHouseEndTime ||
+      fields.EndDateTime ||
+      fields.end_datetime ||
       fields.EndTimestamp ||
       fields.EndTime ||
       fields.end_time ||
       fields.endTime ||
       fields.end_timestamp ||
+      fields.ends_at ||
+      fields.end_at ||
+      fields.to_time ||
+      fields.to ||
+      fields.end ||
       ''
   );
 
@@ -290,6 +325,8 @@ export function mapRawMlsOpenHouse(raw = {}, parentListing = null) {
       fields.time_window ||
       fields.time_range ||
       fields.open_house_time ||
+      fields.window ||
+      fields.schedule ||
       fields.Time ||
       fields.time ||
       fields.hours ||

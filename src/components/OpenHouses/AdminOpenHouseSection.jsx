@@ -53,6 +53,7 @@ const AdminOpenHouseSection = ({
   const [isHubExpanded, setIsHubExpanded] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState('roster'); // 'roster' | 'inventory' | 'settings'
   const [isContradictionsCollapsed, setIsContradictionsCollapsed] = useState(false);
+  const [showSyncDiagnostics, setShowSyncDiagnostics] = useState(false);
   const [isPendingCollapsed, setIsPendingCollapsed] = useState(false);
 
   const [showListingEditModal, setShowListingEditModal] = useState(false);
@@ -211,6 +212,28 @@ const AdminOpenHouseSection = ({
                 {isLoadingListings ? 'Re-checking MLS...' : 'Re-check FlexMLS'}
               </button>
 
+              {flexmlsState?.openHouseSyncMeta && (
+                <button
+                  type="button"
+                  onClick={() => setShowSyncDiagnostics((prev) => !prev)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.3rem',
+                    padding: '0.4rem 0.65rem',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(127, 29, 29, 0.25)',
+                    backgroundColor: showSyncDiagnostics ? '#fee2e2' : '#ffffff',
+                    color: '#7f1d1d',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {showSyncDiagnostics ? 'Hide Sync Info' : 'MLS Sync Info'}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setIsContradictionsCollapsed((prev) => !prev)}
@@ -240,6 +263,62 @@ const AdminOpenHouseSection = ({
               </button>
             </div>
           </div>
+
+          {showSyncDiagnostics && flexmlsState?.openHouseSyncMeta && (
+            <div
+              style={{
+                marginTop: '0.75rem',
+                padding: '0.7rem 0.9rem',
+                borderRadius: '8px',
+                backgroundColor: 'rgba(255, 255, 255, 0.92)',
+                border: '1px solid rgba(127, 29, 29, 0.2)',
+                fontSize: '0.75rem',
+                color: '#334155',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                overflowX: 'auto'
+              }}
+            >
+              <div style={{ fontWeight: 700, marginBottom: '0.35rem', color: '#7f1d1d' }}>
+                FlexMLS MCP Tool &amp; Open House Sync Diagnostics
+              </div>
+              <div>
+                <strong>Tools Discovered:</strong>{' '}
+                {(flexmlsState.openHouseSyncMeta.toolSchemas || [])
+                  .map((t) => `${t.name}(${(t.params || []).join(', ')})`)
+                  .join(' | ') || 'none'}
+              </div>
+              <div style={{ marginTop: '0.25rem' }}>
+                <strong>Open House Tools Matched:</strong>{' '}
+                {(flexmlsState.openHouseSyncMeta.openHouseTools || []).join(', ') || 'none'} ·{' '}
+                <strong>MLS Open Houses Extracted:</strong>{' '}
+                {flexmlsState.openHouseSyncMeta.totalMlsOpenHouses ?? 0}
+              </div>
+              {Array.isArray(flexmlsState.openHouseSyncMeta.openHouseTraces) &&
+                flexmlsState.openHouseSyncMeta.openHouseTraces.length > 0 && (
+                  <div style={{ marginTop: '0.35rem' }}>
+                    <strong>Call Trace:</strong>
+                    <ul style={{ margin: '0.2rem 0 0 1.1rem', padding: 0 }}>
+                      {flexmlsState.openHouseSyncMeta.openHouseTraces.map((tr, idx) => (
+                        <li key={idx}>
+                          {tr.step}: {tr.tool}
+                          {tr.mls ? ` [MLS #${tr.mls}]` : ''}
+                          {tr.argsKeys ? ` args=[${tr.argsKeys.join(',')}]` : ''}
+                          {' -> '}
+                          {tr.error
+                            ? `ERR: ${tr.error}`
+                            : tr.hasError
+                              ? `MCP_ERR: ${tr.errorMessage || 'true'}`
+                              : `extracted=${tr.extractedOpenHouses ?? 0}`}
+                          {tr.topKeys ? ` topKeys=[${tr.topKeys.join(',')}]` : ''}
+                          {tr.sampleItemKeys ? ` itemKeys=[${tr.sampleItemKeys.join(',')}]` : ''}
+                          {tr.mentionsOpenHouseInText ? ' (text mentions open house)' : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+            </div>
+          )}
 
           {!isContradictionsCollapsed && (
             <div

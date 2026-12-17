@@ -1134,10 +1134,18 @@ function isOpenHouseLikeObject(obj) {
   const hasDateField = Boolean(
     fields.Date ||
       fields.date ||
+      fields.day ||
       fields.EventDate ||
       fields.event_date ||
+      fields.OpenHouseStart ||
+      fields.open_house_start ||
+      fields.StartDateTime ||
+      fields.start_datetime ||
       fields.StartTimestamp ||
-      fields.start_timestamp
+      fields.start_timestamp ||
+      fields.starts_at ||
+      fields.start_at ||
+      (fields.start && normalizeDateYmd(fields.start))
   );
   const hasTimeField = Boolean(
     fields.StartTime ||
@@ -1146,13 +1154,29 @@ function isOpenHouseLikeObject(obj) {
       fields.EndTime ||
       fields.endTime ||
       fields.end_time ||
+      fields.OpenHouseStart ||
+      fields.open_house_start ||
+      fields.OpenHouseEnd ||
+      fields.open_house_end ||
+      fields.StartDateTime ||
+      fields.start_datetime ||
+      fields.EndDateTime ||
+      fields.end_datetime ||
+      fields.starts_at ||
+      fields.start_at ||
+      fields.ends_at ||
+      fields.end_at ||
+      fields.from_time ||
       fields.TimeRange ||
       fields.time_range ||
+      fields.window ||
+      fields.schedule ||
       fields.Time ||
       fields.time ||
       fields.hours ||
       fields.StartTimestamp ||
-      fields.start_timestamp
+      fields.start_timestamp ||
+      (fields.start && fields.end)
   );
 
   return hasDateField && hasTimeField;
@@ -1250,7 +1274,9 @@ function unwrapOpenHouseRecords(container, parentContext = null, depth = 0) {
   ];
   for (const emb of embeddedArrays) {
     if (Array.isArray(emb) && emb.length > 0) {
-      const fromEmbedded = unwrapOpenHouseRecords(emb, nextParent, depth + 1);
+      const fromEmbedded = emb
+        .filter((el) => el && typeof el === 'object' && (isOpenHouseLikeObject(el) || Boolean(mapRawMlsOpenHouse(el, nextParent).date)))
+        .map((el) => (nextParent ? { ...el, _parentListing: nextParent } : el));
       if (fromEmbedded.length > 0) return fromEmbedded;
     }
   }
@@ -1653,23 +1679,41 @@ export async function fetchUpcomingSyndicateBookings({ env = process.env } = {})
     const sb = createClient(supabaseUrl, supabaseKey, {
       auth: { autoRefreshToken: false, persistSession: false }
     });
-    const { data: row } = await sb
+    const { data: rows } = await sb
       .from('agents')
-      .select('profile')
-      .eq('id', '__SYSTEM_CONFIG_OPEN_HOUSES__')
-      .maybeSingle();
+      .select('id, profile')
+      .in('id', ['__SYSTEM_CONFIG_OPEN_HOUSES__', '__SYSTEM_CONFIG_LISTINGS__']);
 
-    const rawBookings = row?.profile?.bookings;
+    const bookingsRow = (rows || []).find((r) => r.id === '__SYSTEM_CONFIG_OPEN_HOUSES__');
+    const listingsRow = (rows || []).find((r) => r.id === '__SYSTEM_CONFIG_LISTINGS__');
+    const rawBookings = bookingsRow?.profile?.bookings;
+    const storedListings = Array.isArray(listingsRow?.profile?.listings)
+      ? listingsRow.profile.listings
+      : [];
+
     if (!Array.isArray(rawBookings) || rawBookings.length === 0) return [];
 
     // Use a 36-hour lookback from UTC so Mountain Time evening dates are never excluded
     const minDateIso = new Date(Date.now() - 36 * 3600 * 1000).toISOString().split('T')[0];
-    return rawBookings.filter(
-      (b) =>
-        b &&
-        (b.status === 'approved' || b.status === 'pending') &&
-        normalizeDateYmd(b.date) >= minDateIso
-    );
+    return rawBookings
+      .filter(
+        (b) =>
+          b &&
+          (b.status === 'approved' || b.status === 'pending') &&
+          normalizeDateYmd(b.date) >= minDateIso
+      )
+      .map((b) => {
+        const linked = storedListings.find(
+          (l) => l && (l.id === b.listing_id || l.sisu_listing_id === b.listing_id)
+        );
+        const resolvedMls =
+          b.mls_number ||
+          linked?.mls_number ||
+          (String(linked?.sisu_listing_id || '').startsWith('MLS-')
+            ? String(linked.sisu_listing_id).replace(/^MLS-/i, '')
+            : '');
+        return resolvedMls ? { ...b, mls_number: String(resolvedMls).trim() } : b;
+      });
   } catch {
     return [];
   }
@@ -1681,7 +1725,15 @@ export async function fetchUpcomingSyndicateBookings({ env = process.env } = {})
  */
 function buildSearchToolArgs(
   tool,
-  { address = '', city = '', state = 'TX', zip = '', mlsNumber = '', listingKey = '' } = {}
+  {
+    address = '',
+    city = '',
+    state = 'TX',
+    zip = '',
+    mlsNumber = '',
+    listingKey = '',
+    preferOpenHouses = false
+  } = {}
 ) {
   const schema = tool?.inputSchema || {};
   const props = schema.properties || {};
@@ -1736,18 +1788,46 @@ function buildSearchToolArgs(
     ['include_photos', 'includePhotos', 'with_photos', 'include_media', 'photos'],
     true
   );
-  setFirstMatchingKey(['include_open_houses', 'includeOpenHouses', 'with_open_houses'], true);
+  setFirstMatchingKey(
+    [
+      'include_open_houses',
+      'includeOpenHouses',
+      'with_open_houses',
+      'open_houses',
+      'openHouses',
+      'public_open_houses',
+      'expand_open_houses'
+    ],
+    true
+  );
 
-  const expandKey = propKeys.find((k) => k === '_expand' || k === 'expand');
+  const expandKey = propKeys.find((k) => /^(_?expand|include|includes|sections)$/i.test(k));
   if (expandKey) {
     const expDef = props[expandKey] || {};
     const expType = Array.isArray(expDef.type) ? expDef.type[0] : expDef.type;
     if (expType === 'array') {
-      args[expandKey] = ['Photos', 'OpenHouses'];
+      const itemEnum = Array.isArray(expDef.items?.enum) ? expDef.items.enum : null;
+      if (itemEnum) {
+        const picked = itemEnum.filter((v) =>
+          /photo|media|image|open[_-]?house|all/i.test(String(v))
+        );
+        if (picked.length > 0) args[expandKey] = picked;
+      } else {
+        args[expandKey] = ['Photos', 'OpenHouses'];
+      }
     } else if (!Array.isArray(expDef.enum)) {
-      args[expandKey] = 'Photos,OpenHouses';
+      args[expandKey] = preferOpenHouses ? 'OpenHouses,Photos' : 'Photos,OpenHouses';
     } else {
-      setFirstMatchingKey(['_expand', 'expand'], 'Photos');
+      const wantedPatterns = preferOpenHouses
+        ? [/open[_-]?house/i, /^all$/i, /photo|media/i]
+        : [/all/i, /photo|media/i, /open[_-]?house/i];
+      for (const pat of wantedPatterns) {
+        const matchEnum = expDef.enum.find((e) => pat.test(String(e)));
+        if (matchEnum !== undefined) {
+          args[expandKey] = matchEnum;
+          break;
+        }
+      }
     }
   }
 
@@ -1763,19 +1843,19 @@ function buildSearchToolArgs(
   if (preferredId) {
     setFirstMatchingKey(['listing_id', 'listing_ids', 'id'], preferredId);
   }
-  if (address) {
+  if (address && !preferredId) {
     setFirstMatchingKey(
-      ['address', 'street_address', 'unparsed_address', 'street_name', 'location'],
+      ['address', 'street_address', 'unparsed_address', 'location'],
       address
     );
   }
-  if (city) {
+  if (city && !preferredId) {
     setFirstMatchingKey(['city', 'City', 'municipality'], city);
   }
-  if (state) {
+  if (state && !preferredId) {
     setFirstMatchingKey(['state', 'state_or_province', 'StateOrProvince'], state);
   }
-  if (zip) {
+  if (zip && !preferredId) {
     setFirstMatchingKey(['postal_code', 'zip', 'zip_code', 'PostalCode'], zip);
   }
 
@@ -1784,16 +1864,16 @@ function buildSearchToolArgs(
     const filterKey = propKeys.find((k) => k === '_filter' || k === 'filter_expression');
     if (mlsNumber) {
       args[filterKey] = `ListingId Eq '${mlsNumber.replace(/'/g, '')}'`;
-    } else if (!args[filterKey]) {
+    } else if (!args[filterKey] && !preferredId) {
       args[filterKey] = "StandardStatus Eq 'Active'";
     }
   }
 
   const queryStr = mlsNumber
-    ? `Active MLS listing #${mlsNumber} including photos`
+    ? `Active MLS listing #${mlsNumber} including photos and upcoming public open houses`
     : address
-      ? `Active MLS listing at ${address}${city ? `, ${city}` : ''} ${state}`
-      : 'My active MLS listings in El Paso TX with photos';
+      ? `Active MLS listing at ${address}${city ? `, ${city}` : ''} ${state} including photos and open houses`
+      : 'My active MLS listings in El Paso TX with photos and upcoming open houses';
 
   if (Object.keys(args).length <= 1 || requiredList.some((r) => args[r] === undefined)) {
     setFirstMatchingKey(
@@ -1879,7 +1959,8 @@ function buildOpenHouseToolArgs(
     return false;
   };
 
-  setFirstMatchingKey(['limit', 'page_size', 'per_page', 'top', '_limit', 'max_results'], 100);
+  // Support RESO resource/entity enum tools (e.g. resource: "OpenHouse")
+  setFirstMatchingKey(['resource', 'entity', 'resource_type', 'endpoint'], 'OpenHouse');
 
   if (listingKey) {
     setFirstMatchingKey(['listing_key', 'ListingKey', 'spark_id'], listingKey);
@@ -1891,38 +1972,40 @@ function buildOpenHouseToolArgs(
   if (preferredId) {
     setFirstMatchingKey(['listing_id', 'listing_ids', 'id'], preferredId);
   }
-  if (address) {
-    setFirstMatchingKey(
-      ['address', 'street_address', 'unparsed_address', 'street_name', 'location'],
-      address
-    );
-  }
-  if (city) {
-    setFirstMatchingKey(['city', 'City', 'municipality'], city);
-  }
-  if (state) {
-    setFirstMatchingKey(['state', 'state_or_province', 'StateOrProvince'], state);
-  }
-  if (startDateIso) {
-    setFirstMatchingKey(
-      [
-        'start_date',
-        'from_date',
-        'min_date',
-        'date_from',
-        'date_start',
-        'after',
-        'startDate',
-        'fromDate'
-      ],
-      startDateIso
-    );
-  }
-  if (endDateIso) {
-    setFirstMatchingKey(
-      ['end_date', 'to_date', 'max_date', 'date_to', 'date_end', 'before', 'endDate', 'toDate'],
-      endDateIso
-    );
+
+  // Only pass geographic / date window filters when NOT querying a single specific listing ID
+  if (!preferredId) {
+    setFirstMatchingKey(['limit', 'page_size', 'per_page', 'top', '_limit', 'max_results'], 100);
+    if (address) {
+      setFirstMatchingKey(['address', 'street_address', 'unparsed_address', 'location'], address);
+    }
+    if (city) {
+      setFirstMatchingKey(['city', 'City', 'municipality', 'location'], city);
+    }
+    if (state) {
+      setFirstMatchingKey(['state', 'state_or_province', 'StateOrProvince'], state);
+    }
+    if (startDateIso) {
+      setFirstMatchingKey(
+        [
+          'start_date',
+          'from_date',
+          'min_date',
+          'date_from',
+          'date_start',
+          'after',
+          'startDate',
+          'fromDate'
+        ],
+        startDateIso
+      );
+    }
+    if (endDateIso) {
+      setFirstMatchingKey(
+        ['end_date', 'to_date', 'max_date', 'date_to', 'date_end', 'before', 'endDate', 'toDate'],
+        endDateIso
+      );
+    }
   }
 
   // OData / Spark _filter on open house endpoints uses ListingId or Date (never StandardStatus)
@@ -1930,7 +2013,7 @@ function buildOpenHouseToolArgs(
     const filterKey = propKeys.find((k) => k === '_filter' || k === 'filter_expression');
     if (mlsNumber) {
       args[filterKey] = `ListingId Eq '${mlsNumber.replace(/'/g, '')}'`;
-    } else if (startDateIso) {
+    } else if (startDateIso && !preferredId) {
       args[filterKey] = `Date Ge ${startDateIso}`;
     }
   }
@@ -2007,6 +2090,7 @@ async function queryLiveFlexmlsMcpSession({
   memberAccessToken,
   activeFubDeals = [],
   upcomingBookings = [],
+  bookedMlsNumbers = [],
   fetchImpl = fetch,
   signal
 }) {
@@ -2081,6 +2165,65 @@ async function queryLiveFlexmlsMcpSession({
     };
   };
 
+  const summarizeResponseShape = (rpcRes) => {
+    const r = rpcRes?.result || {};
+    const firstText = Array.isArray(r.content)
+      ? r.content.find((c) => typeof c?.text === 'string')?.text || ''
+      : '';
+    const parsedFromText = firstText ? tryParseJsonFromText(firstText) : null;
+    const obj =
+      r.structuredContent && typeof r.structuredContent === 'object'
+        ? r.structuredContent
+        : parsedFromText && typeof parsedFromText === 'object'
+          ? parsedFromText
+          : null;
+
+    let topKeys = null;
+    let sampleItemKeys = null;
+    if (obj && !Array.isArray(obj)) {
+      topKeys = Object.keys(obj).slice(0, 15);
+      const arr =
+        obj.D?.Results ||
+        obj.open_houses ||
+        obj.openHouses ||
+        obj.OpenHouses ||
+        obj.PublicOpenHouses ||
+        obj.listings ||
+        obj.results ||
+        obj.Results ||
+        obj.value ||
+        obj.data;
+      if (Array.isArray(arr) && arr[0] && typeof arr[0] === 'object') {
+        const first = arr[0].StandardFields && typeof arr[0].StandardFields === 'object'
+          ? arr[0].StandardFields
+          : arr[0];
+        sampleItemKeys = Object.keys(first).slice(0, 25);
+      }
+    } else if (Array.isArray(obj)) {
+      topKeys = [`array(${obj.length})`];
+      if (obj[0] && typeof obj[0] === 'object') {
+        const first = obj[0].StandardFields && typeof obj[0].StandardFields === 'object'
+          ? obj[0].StandardFields
+          : obj[0];
+        sampleItemKeys = Object.keys(first).slice(0, 25);
+      }
+    }
+
+    const errMsg = rpcRes?.error?.message
+      ? redactSensitiveText(rpcRes.error.message).slice(0, 180)
+      : r.isError
+        ? redactSensitiveText(firstText).slice(0, 180)
+        : null;
+
+    return {
+      hasError: Boolean(rpcRes?.error || r.isError),
+      ...(errMsg ? { errorMessage: errMsg } : {}),
+      topKeys,
+      sampleItemKeys,
+      mentionsOpenHouseInText: Boolean(firstText && /open[\s_-]*house/i.test(firstText))
+    };
+  };
+
   try {
     await sendRpc('initialize', {
       protocolVersion: '2025-03-26',
@@ -2089,10 +2232,19 @@ async function queryLiveFlexmlsMcpSession({
     });
     await sendRpc('notifications/initialized', undefined, { isNotification: true }).catch(() => {});
 
-    const toolsRes = await sendRpc('tools/list', {});
-    const rawTools = toolsRes?.result?.tools;
-    if (Array.isArray(rawTools)) {
-      discoveredTools = rawTools.filter(
+    const allRawTools = [];
+    let nextCursor = undefined;
+    for (let page = 0; page < 4; page++) {
+      const toolsRes = await sendRpc('tools/list', nextCursor ? { cursor: nextCursor } : {});
+      const rawTools = toolsRes?.result?.tools;
+      if (Array.isArray(rawTools)) {
+        allRawTools.push(...rawTools);
+      }
+      nextCursor = toolsRes?.result?.nextCursor;
+      if (!nextCursor) break;
+    }
+    if (allRawTools.length > 0) {
+      discoveredTools = allRawTools.filter(
         (t) => t?.name && !MUTATING_TOOL_PATTERN.test(String(t.name))
       );
     }
@@ -2143,14 +2295,28 @@ async function queryLiveFlexmlsMcpSession({
 
   const photoHydrationTools = [dedicatedPhotoTool, detailByIdTool].filter(Boolean);
 
-  const openHouseTools = discoveredTools.filter(
-    (t) =>
-      t.name !== searchTool.name &&
-      t.name !== myListingsTool?.name &&
-      t.name !== dedicatedPhotoTool?.name &&
-      t.name !== detailByIdTool?.name &&
-      /open[\s_-]*house/i.test(`${t.name} ${t.description || ''}`)
-  );
+  const openHouseTools = discoveredTools.filter((t) => {
+    if (
+      t.name === searchTool.name ||
+      t.name === myListingsTool?.name ||
+      t.name === dedicatedPhotoTool?.name ||
+      t.name === detailByIdTool?.name
+    ) {
+      return false;
+    }
+    if (/open[\s_-]*house/i.test(`${t.name} ${t.description || ''}`)) {
+      return true;
+    }
+    const schemaProps = t?.inputSchema?.properties || {};
+    for (const [pk, pv] of Object.entries(schemaProps)) {
+      if (/^(resource|entity|resource_type|endpoint)$/i.test(pk) && Array.isArray(pv?.enum)) {
+        if (pv.enum.some((e) => /open[\s_-]*house/i.test(String(e)))) return true;
+      }
+    }
+    return false;
+  });
+
+  const openHouseTraces = [];
 
   const byKey = new Map();
   const ownActiveListings = [];
@@ -2336,6 +2502,14 @@ async function queryLiveFlexmlsMcpSession({
       uniqueBookedTargets.push(stub);
     }
   }
+  for (const rawMls of bookedMlsNumbers || []) {
+    const cleanMls = String(rawMls || '').replace(/^(?:MLS\s*[-#]?|#)/i, '').trim();
+    if (!cleanMls) continue;
+    const stub = { mls_number: cleanMls, address: '' };
+    if (!uniqueBookedTargets.some((u) => samePropertyTarget(u, stub))) {
+      uniqueBookedTargets.push(stub);
+    }
+  }
 
   if (uniqueBookedTargets.length > 0 && discoveredTools.length > 0) {
     const missingBooked = uniqueBookedTargets
@@ -2513,6 +2687,8 @@ async function queryLiveFlexmlsMcpSession({
     if (!requiresListingId) {
       try {
         const broadOhArgs = buildOpenHouseToolArgs(ohTool, {
+          city: 'El Paso',
+          state: 'TX',
           startDateIso: yesterdayIso,
           endDateIso: endWindowIso
         });
@@ -2522,6 +2698,14 @@ async function queryLiveFlexmlsMcpSession({
         });
         const ohItems = extractOpenHousesFromMcpResponse(ohRes);
         collectedOpenHouses.push(...ohItems);
+        const shape = summarizeResponseShape(ohRes);
+        openHouseTraces.push({
+          step: 'broad_oh',
+          tool: ohTool.name,
+          argsKeys: Object.keys(broadOhArgs),
+          extractedOpenHouses: ohItems.length,
+          ...shape
+        });
         callTraces.push({
           tool: ohTool.name,
           argsKeys: Object.keys(broadOhArgs),
@@ -2530,9 +2714,11 @@ async function queryLiveFlexmlsMcpSession({
         });
       } catch (ohErr) {
         if (ohErr.code === 'FLEXMLS_UNAUTHORIZED') throw ohErr;
+        const safeErr = redactSensitiveText(ohErr?.message || 'Open house tool failed');
+        openHouseTraces.push({ step: 'broad_oh', tool: ohTool.name, error: safeErr });
         callTraces.push({
           tool: ohTool.name,
-          error: redactSensitiveText(ohErr?.message || 'Open house tool failed')
+          error: safeErr
         });
       }
     }
@@ -2568,8 +2754,25 @@ async function queryLiveFlexmlsMcpSession({
               });
               foundItems = extractOpenHousesFromMcpResponse(res1, target);
               collectedOpenHouses.push(...foundItems);
-            } catch {
-              // Fall through to alternate ID attempt
+              if (openHouseTraces.length < 10) {
+                openHouseTraces.push({
+                  step: 'targeted_oh_1',
+                  tool: ohTool.name,
+                  mls: target.mls_number || null,
+                  argsKeys: Object.keys(primaryOhArgs),
+                  extractedOpenHouses: foundItems.length,
+                  ...summarizeResponseShape(res1)
+                });
+              }
+            } catch (e1) {
+              if (openHouseTraces.length < 10) {
+                openHouseTraces.push({
+                  step: 'targeted_oh_1',
+                  tool: ohTool.name,
+                  mls: target.mls_number || null,
+                  error: redactSensitiveText(e1?.message || 'Failed')
+                });
+              }
             }
 
             // Retry with 6-digit mls_number when 26-digit Spark listingKey was tried first and returned 0
@@ -2595,6 +2798,16 @@ async function queryLiveFlexmlsMcpSession({
                   });
                   const altItems = extractOpenHousesFromMcpResponse(res2, target);
                   collectedOpenHouses.push(...altItems);
+                  if (openHouseTraces.length < 12) {
+                    openHouseTraces.push({
+                      step: 'targeted_oh_2_mls',
+                      tool: ohTool.name,
+                      mls: target.mls_number,
+                      argsKeys: Object.keys(altOhArgs),
+                      extractedOpenHouses: altItems.length,
+                      ...summarizeResponseShape(res2)
+                    });
+                  }
                 }
               } catch {
                 // Non-blocking
@@ -2606,10 +2819,48 @@ async function queryLiveFlexmlsMcpSession({
     }
   }
 
+  // 5b-extra: If searchTool itself exposes an explicit open-house filter property (e.g. has_open_house / open_house), query it once
+  const searchSchemaProps = searchTool?.inputSchema?.properties || {};
+  const searchOhFilterKey = Object.keys(searchSchemaProps).find((k) =>
+    /^(has_open_house|has_open_houses|open_house|open_house_only|with_open_house|upcoming_open_houses|open_house_date|open_house_start_date)$/i.test(
+      k
+    )
+  );
+  if (searchOhFilterKey) {
+    try {
+      const fDef = searchSchemaProps[searchOhFilterKey] || {};
+      const fType = Array.isArray(fDef.type) ? fDef.type[0] : fDef.type;
+      const searchOhArgs = {
+        ...buildSearchToolArgs(searchTool, { preferOpenHouses: true }),
+        [searchOhFilterKey]: fType === 'string' ? yesterdayIso : true
+      };
+      const sOhRes = await sendRpc('tools/call', {
+        name: searchTool.name,
+        arguments: searchOhArgs
+      });
+      for (const sItem of extractListingsFromMcpResponse(sOhRes)) {
+        mergeInListing(sItem);
+        if (Array.isArray(sItem.mls_open_houses)) collectedOpenHouses.push(...sItem.mls_open_houses);
+      }
+      const directSearchOh = extractOpenHousesFromMcpResponse(sOhRes);
+      collectedOpenHouses.push(...directSearchOh);
+      openHouseTraces.push({
+        step: 'search_oh_filter',
+        tool: searchTool.name,
+        argsKeys: Object.keys(searchOhArgs),
+        extractedOpenHouses: directSearchOh.length,
+        ...summarizeResponseShape(sOhRes)
+      });
+    } catch {
+      // Non-blocking
+    }
+  }
+
   // 5c. Fallback: if any upcoming booked property STILL has 0 open houses and detailByIdTool exists
   // (e.g. when the MCP server embeds OpenHouses inside get_listing / get_listing_details instead of a separate open_house tool),
   // explicitly hydrate full details for those booked properties.
-  if (detailByIdTool) {
+  const detailFallbackTool = detailByIdTool || (discoveredTools.length > 0 ? searchTool : null);
+  if (detailFallbackTool) {
     const bookedStillMissingOh = prioritizedTargets
       .filter(
         (t) =>
@@ -2622,14 +2873,15 @@ async function queryLiveFlexmlsMcpSession({
       const batch = bookedStillMissingOh.slice(i, i + batchSize);
       await Promise.allSettled(
         batch.map(async (target) => {
-          const primaryDetailArgs = buildSearchToolArgs(detailByIdTool, {
+          const primaryDetailArgs = buildSearchToolArgs(detailFallbackTool, {
             mlsNumber: target.mls_number || '',
-            listingKey: target.listing_key || ''
+            listingKey: target.listing_key || '',
+            preferOpenHouses: true
           });
           let detailOh = [];
           try {
             const dRes1 = await sendRpc('tools/call', {
-              name: detailByIdTool.name,
+              name: detailFallbackTool.name,
               arguments: primaryDetailArgs
             });
             for (const dItem of extractListingsFromMcpResponse(dRes1)) {
@@ -2639,8 +2891,25 @@ async function queryLiveFlexmlsMcpSession({
             const directOh1 = extractOpenHousesFromMcpResponse(dRes1, target);
             detailOh.push(...directOh1);
             collectedOpenHouses.push(...detailOh);
-          } catch {
-            // Try mlsNumber fallback below
+            if (openHouseTraces.length < 14) {
+              openHouseTraces.push({
+                step: 'detail_oh_1',
+                tool: detailFallbackTool.name,
+                mls: target.mls_number || null,
+                argsKeys: Object.keys(primaryDetailArgs),
+                extractedOpenHouses: detailOh.length,
+                ...summarizeResponseShape(dRes1)
+              });
+            }
+          } catch (dErr1) {
+            if (openHouseTraces.length < 14) {
+              openHouseTraces.push({
+                step: 'detail_oh_1',
+                tool: detailFallbackTool.name,
+                mls: target.mls_number || null,
+                error: redactSensitiveText(dErr1?.message || 'Detail failed')
+              });
+            }
           }
 
           if (
@@ -2650,21 +2919,34 @@ async function queryLiveFlexmlsMcpSession({
             target.mls_number !== target.listing_key
           ) {
             try {
-              const altDetailArgs = buildSearchToolArgs(detailByIdTool, {
+              const altDetailArgs = buildSearchToolArgs(detailFallbackTool, {
                 mlsNumber: target.mls_number,
-                listingKey: ''
+                listingKey: '',
+                preferOpenHouses: true
               });
               if (JSON.stringify(altDetailArgs) !== JSON.stringify(primaryDetailArgs)) {
                 const dRes2 = await sendRpc('tools/call', {
-                  name: detailByIdTool.name,
+                  name: detailFallbackTool.name,
                   arguments: altDetailArgs
                 });
+                let altDetailOh = [];
                 for (const dItem of extractListingsFromMcpResponse(dRes2)) {
                   mergeInListing(dItem, { isBookedListing: true });
                   if (Array.isArray(dItem.mls_open_houses))
-                    collectedOpenHouses.push(...dItem.mls_open_houses);
+                    altDetailOh.push(...dItem.mls_open_houses);
                 }
-                collectedOpenHouses.push(...extractOpenHousesFromMcpResponse(dRes2, target));
+                altDetailOh.push(...extractOpenHousesFromMcpResponse(dRes2, target));
+                collectedOpenHouses.push(...altDetailOh);
+                if (openHouseTraces.length < 16) {
+                  openHouseTraces.push({
+                    step: 'detail_oh_2_mls',
+                    tool: detailFallbackTool.name,
+                    mls: target.mls_number,
+                    argsKeys: Object.keys(altDetailArgs),
+                    extractedOpenHouses: altDetailOh.length,
+                    ...summarizeResponseShape(dRes2)
+                  });
+                }
               }
             } catch {
               // Non-blocking
@@ -2713,6 +2995,12 @@ async function queryLiveFlexmlsMcpSession({
     }
   }
 
+  const toolSchemas = discoveredTools.map((t) => ({
+    name: t.name,
+    params: Object.keys(t.inputSchema?.properties || {}).slice(0, 20),
+    required: Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : []
+  }));
+
   return {
     allMapped: Array.from(byKey.values()),
     ownActiveListings,
@@ -2720,6 +3008,8 @@ async function queryLiveFlexmlsMcpSession({
     openHouses: dedupedOpenHouses,
     discoveredToolNames: discoveredTools.map((t) => t.name),
     openHouseToolNames: openHouseTools.map((t) => t.name),
+    toolSchemas,
+    openHouseTraces,
     callTraces
   };
 }
@@ -2738,6 +3028,7 @@ export async function fetchFlexmlsActiveListingsForMember({
   fetchImpl = fetch,
   fubDealsOverride = null,
   bookingsOverride = null,
+  bookedMlsNumbers = [],
   timeoutMs = 28000
 } = {}) {
   const config = getFlexmlsRuntimeConfig(env);
@@ -2759,7 +3050,7 @@ export async function fetchFlexmlsActiveListingsForMember({
     throw err;
   }
 
-  const cacheScope = `v2:${config.mode}:${fixtureScenario}`;
+  const cacheScope = `v3:${config.mode}:${fixtureScenario}`;
   if (cache && !forceRefresh) {
     const cached = cache.get(authenticatedUser, cacheScope);
     if (cached) {
@@ -2887,12 +3178,15 @@ export async function fetchFlexmlsActiveListingsForMember({
       openHouses,
       discoveredToolNames,
       openHouseToolNames,
+      toolSchemas,
+      openHouseTraces,
       callTraces
     } = await queryLiveFlexmlsMcpSession({
       endpointUrl: config.endpointUrl,
       memberAccessToken,
       activeFubDeals,
       upcomingBookings,
+      bookedMlsNumbers,
       fetchImpl,
       signal: controller.signal
     });
@@ -2929,8 +3223,10 @@ export async function fetchFlexmlsActiveListingsForMember({
       openHouseSyncMeta: {
         discoveredTools: discoveredToolNames || [],
         openHouseTools: openHouseToolNames || [],
+        toolSchemas: toolSchemas || [],
+        openHouseTraces: openHouseTraces || [],
         totalMlsOpenHouses: safeOpenHouses.length,
-        upcomingBookingsChecked: upcomingBookings.length
+        upcomingBookingsChecked: upcomingBookings.length + (bookedMlsNumbers?.length || 0)
       },
       totalMatched: listings.length,
       discoveredToolsCount: discoveredToolNames.length,

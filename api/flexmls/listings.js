@@ -111,6 +111,14 @@ export function createFlexmlsListingsHandler({
       const forceRefresh =
         urlObj.searchParams.get('refresh') === '1' ||
         urlObj.searchParams.get('refresh') === 'true';
+      const rawMlsParam = String(urlObj.searchParams.get('mls_numbers') || '').trim();
+      const bookedMlsNumbers = rawMlsParam
+        ? rawMlsParam
+            .split(',')
+            .map((s) => s.replace(/[^A-Za-z0-9-]/g, '').trim())
+            .filter(Boolean)
+            .slice(0, 30)
+        : [];
 
       const result = await fetchFlexmlsActiveListingsForMember({
         env,
@@ -118,6 +126,7 @@ export function createFlexmlsListingsHandler({
         memberAccessToken,
         fixtureScenario: config.mode === 'fixture' ? requestedScenario : 'active',
         forceRefresh,
+        bookedMlsNumbers,
         cache,
         fetchImpl
       });
