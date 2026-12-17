@@ -1781,5 +1781,83 @@ test('Exact production FlexMLS MCP tool suite: enforces _limit<=25, skips Metada
   assert.equal(rec.contradictions[0].mls_number, '956000');
 });
 
+test('Member with MCP Server toggle OFF in Flexmls AI Settings (tools/list returns 0 tools) sets mcpSetupRequired and suppresses false contradictions', async () => {
+  const mockZeroToolsFetch = async (_url, init) => {
+    const rpc = JSON.parse(init.body);
+    if (rpc.method === 'initialize') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return { jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' } };
+        }
+      };
+    }
+    if (rpc.method === 'notifications/initialized') {
+      return { ok: true, status: 202, headers: { get: () => null } };
+    }
+    if (rpc.method === 'tools/list') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return { jsonrpc: '2.0', id: rpc.id, result: { tools: [] } };
+        }
+      };
+    }
+    throw new Error(`Should not invoke tools/call when 0 MCP tools discovered: ${rpc.method}`);
+  };
+
+  const res = await fetchFlexmlsActiveListingsForMember({
+    env: { FLEXMLS_MCP_ENABLED: 'true', FLEXMLS_MCP_MODE: 'live' },
+    authenticatedUser: { id: 'u2', email: 'lucy@brianburds.com', role: 'admin' },
+    memberAccessToken: 'mock-lucy-token',
+    fubDealsOverride: [],
+    bookingsOverride: [
+      {
+        id: 'book-1',
+        listing_id: 'fub-sisu-1',
+        listing_address: '4624 Lolo Caldera Way, El Paso, TX 79938',
+        agent_name: 'Jesus Alejandro Vega',
+        date: '2026-12-17',
+        start_time: '15:30',
+        end_time: '17:30',
+        status: 'approved'
+      }
+    ],
+    bookedMlsNumbers: ['955257'],
+    fetchImpl: mockZeroToolsFetch
+  });
+
+  assert.equal(res.connected, true);
+  assert.equal(res.mcpSetupRequired, true);
+  assert.equal(res.discoveredToolsCount, 0);
+  assert.match(res.boundaryReason, /AI Settings/i);
+
+  const rec = reconcileOpenHousesWithMls({
+    bookings: [
+      {
+        id: 'book-1',
+        listing_id: 'fub-sisu-1',
+        listing_address: '4624 Lolo Caldera Way, El Paso, TX 79938',
+        agent_name: 'Jesus Alejandro Vega',
+        date: '2026-12-17',
+        start_time: '15:30',
+        end_time: '17:30',
+        status: 'approved'
+      }
+    ],
+    mlsOpenHouses: res.openHouses,
+    listings: [],
+    referenceDateYmd: '2026-12-17',
+    isMlsConnected: Boolean(res.connected && !res.authRequired && !res.mcpSetupRequired)
+  });
+
+  assert.equal(rec.connected, false);
+  assert.equal(rec.contradictions.length, 0);
+});
+
 
 

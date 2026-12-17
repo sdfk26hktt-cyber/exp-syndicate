@@ -48,6 +48,7 @@ const EMPTY_FLEXMLS_STATE = {
   isLoading: false,
   error: null,
   authRequired: false,
+  mcpSetupRequired: false,
   boundaryReason: null,
   syncedAt: null,
   listings: [],
@@ -979,6 +980,7 @@ export const OpenHouseProvider = ({ children }) => {
           isLoading: false,
           error: null,
           authRequired: Boolean(payload.authRequired),
+          mcpSetupRequired: Boolean(payload.mcpSetupRequired),
           boundaryReason: payload.boundaryReason || null,
           syncedAt: payload.syncedAt || new Date().toISOString(),
           listings: Array.isArray(payload.listings) ? payload.listings : [],
@@ -1197,13 +1199,30 @@ export const OpenHouseProvider = ({ children }) => {
   }, [bookings]);
 
   const openHouseReconciliation = useMemo(() => {
+    const canVerifyOpenHouses = Boolean(
+      flexmlsState.connected &&
+        !flexmlsState.authRequired &&
+        !flexmlsState.mcpSetupRequired &&
+        (flexmlsState.mode === 'fixture' ||
+          (flexmlsState.openHouseSyncMeta?.discoveredTools?.length || 0) > 0 ||
+          (flexmlsState.openHouses?.length || 0) > 0)
+    );
     return reconcileOpenHousesWithMls({
       bookings,
       mlsOpenHouses: flexmlsState.openHouses || [],
       listings: activeListings,
-      isMlsConnected: Boolean(flexmlsState.connected && !flexmlsState.authRequired)
+      isMlsConnected: canVerifyOpenHouses
     });
-  }, [bookings, flexmlsState.openHouses, flexmlsState.connected, flexmlsState.authRequired, activeListings]);
+  }, [
+    bookings,
+    flexmlsState.openHouses,
+    flexmlsState.connected,
+    flexmlsState.authRequired,
+    flexmlsState.mcpSetupRequired,
+    flexmlsState.mode,
+    flexmlsState.openHouseSyncMeta,
+    activeListings
+  ]);
 
   return (
     <OpenHouseContext.Provider

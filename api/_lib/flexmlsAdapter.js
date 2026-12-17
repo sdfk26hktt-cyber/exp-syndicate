@@ -2383,20 +2383,30 @@ async function queryLiveFlexmlsMcpSession({
     };
   };
 
+  let handshakeError = null;
+  let explicitEmptyToolsList = false;
   try {
-    await sendRpc('initialize', {
+    const initRes = await sendRpc('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'exp-syndicate-open-house-portal', version: '1.0.0' }
     });
+    if (initRes?.error?.message) {
+      handshakeError = redactSensitiveText(initRes.error.message).slice(0, 180);
+    }
     await sendRpc('notifications/initialized', undefined, { isNotification: true }).catch(() => {});
 
     const allRawTools = [];
+    let sawToolsArray = false;
     let nextCursor = undefined;
     for (let page = 0; page < 4; page++) {
       const toolsRes = await sendRpc('tools/list', nextCursor ? { cursor: nextCursor } : {});
+      if (toolsRes?.error?.message && !handshakeError) {
+        handshakeError = redactSensitiveText(toolsRes.error.message).slice(0, 180);
+      }
       const rawTools = toolsRes?.result?.tools;
       if (Array.isArray(rawTools)) {
+        sawToolsArray = true;
         allRawTools.push(...rawTools);
       }
       nextCursor = toolsRes?.result?.nextCursor;
@@ -2406,13 +2416,34 @@ async function queryLiveFlexmlsMcpSession({
       discoveredTools = allRawTools.filter(
         (t) => t?.name && !MUTATING_TOOL_PATTERN.test(String(t.name))
       );
+    } else if (sawToolsArray) {
+      explicitEmptyToolsList = true;
     }
   } catch (handshakeErr) {
     if (handshakeErr.code === 'FLEXMLS_UNAUTHORIZED') throw handshakeErr;
+    handshakeError = redactSensitiveText(handshakeErr?.message || 'Handshake error').slice(0, 180);
     callTraces.push({
       step: 'handshake',
-      error: redactSensitiveText(handshakeErr?.message || 'Handshake error')
+      error: handshakeError
     });
+  }
+
+  // If the member signed in via OAuth without toggling MCP Server ON in Flexmls AI Settings, tools/list returns []
+  if (explicitEmptyToolsList) {
+    return {
+      allMapped: [],
+      ownActiveListings: [],
+      bookedActiveListings: [],
+      openHouses: [],
+      discoveredToolNames: [],
+      openHouseToolNames: [],
+      toolSchemas: [],
+      handshakeError,
+      searchTraces: [],
+      resolvedListingKeysCount: 0,
+      openHouseTraces: [],
+      callTraces
+    };
   }
 
   const dataTools = discoveredTools.filter(
@@ -3415,6 +3446,7 @@ async function queryLiveFlexmlsMcpSession({
     discoveredToolNames: discoveredTools.map((t) => t.name),
     openHouseToolNames: openHouseTools.map((t) => t.name),
     toolSchemas,
+    handshakeError,
     searchTraces,
     resolvedListingKeysCount,
     openHouseTraces,
@@ -3458,7 +3490,7 @@ export async function fetchFlexmlsActiveListingsForMember({
     throw err;
   }
 
-  const cacheScope = `v5:${config.mode}:${fixtureScenario}`;
+  const cacheScope = `v6:${config.mode}:${fixtureScenario}`;
   if (cache && !forceRefresh) {
     const cached = cache.get(authenticatedUser, cacheScope);
     if (cached) {
@@ -3587,6 +3619,7 @@ export async function fetchFlexmlsActiveListingsForMember({
       discoveredToolNames,
       openHouseToolNames,
       toolSchemas,
+      handshakeError,
       searchTraces,
       resolvedListingKeysCount,
       openHouseTraces,
@@ -3613,9 +3646,13 @@ export async function fetchFlexmlsActiveListingsForMember({
       listings = allMapped.filter((l) => l.status === 'active');
     }
 
-    const firstError = callTraces?.find((c) => c.error)?.error || null;
-    const diagnosticHint =
-      listings.length === 0
+    const mcpSetupRequired = discoveredToolNames.length === 0 && allMapped.length === 0;
+    const firstError = handshakeError || callTraces?.find((c) => c.error)?.error || null;
+    const diagnosticHint = mcpSetupRequired
+      ? `FlexMLS signed in, but returned 0 MCP tools.${
+          firstError ? ` (${firstError})` : ''
+        } In Flexmls, open Menu -> Preferences -> AI Settings, toggle MCP Server to ON, accept the Terms of Use, and click Reconnect FlexMLS.`
+      : listings.length === 0
         ? `FlexMLS connected (${discoveredToolNames.length} MCP tools discovered: ${
             discoveredToolNames.join(', ') || 'none'
           }), but 0 active listings matched.${firstError ? ` Note: ${firstError}` : ''}`
@@ -3628,12 +3665,15 @@ export async function fetchFlexmlsActiveListingsForMember({
       mode: 'live',
       connected: true,
       authRequired: false,
+      mcpSetupRequired,
+      boundaryReason: mcpSetupRequired ? diagnosticHint : null,
       listings,
       openHouses: safeOpenHouses,
       openHouseSyncMeta: {
         discoveredTools: discoveredToolNames || [],
         openHouseTools: openHouseToolNames || [],
         toolSchemas: toolSchemas || [],
+        handshakeError: handshakeError || null,
         searchTraces: searchTraces || [],
         resolvedListingKeysCount: resolvedListingKeysCount ?? 0,
         openHouseTraces: openHouseTraces || [],

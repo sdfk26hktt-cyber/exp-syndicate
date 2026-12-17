@@ -110,8 +110,112 @@ const AdminOpenHouseSection = ({
 
   return (
     <div style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      {/* SETUP NOTICE WHEN LOGGED-IN USER HAS NOT ENABLED MCP SERVER IN FLEXMLS AI SETTINGS */}
+      {flexmlsState?.connected && flexmlsState?.mcpSetupRequired && (
+        <div
+          role="region"
+          aria-label="FlexMLS AI Settings Setup Required"
+          className="card"
+          style={{
+            padding: '1rem 1.25rem',
+            borderRadius: '14px',
+            border: '2px solid #f59e0b',
+            background:
+              'linear-gradient(135deg, rgba(255, 251, 235, 0.98) 0%, rgba(254, 243, 199, 0.95) 100%)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.85rem'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.7rem', flex: '1 1 360px' }}>
+            <div
+              style={{
+                width: '36px',
+                height: '36px',
+                borderRadius: '10px',
+                backgroundColor: '#d97706',
+                color: '#ffffff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                marginTop: '0.1rem'
+              }}
+            >
+              <AlertTriangle size={19} />
+            </div>
+            <div>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: '1.02rem',
+                  fontWeight: 800,
+                  color: '#78350f'
+                }}
+              >
+                Enable MCP Server in Your FlexMLS AI Settings
+              </h2>
+              <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.82rem', color: '#92400e', lineHeight: 1.45 }}>
+                Your FlexMLS sign-in succeeded, but FlexMLS returned <strong>0 MCP tools</strong> for your account.
+                In Flexmls, go to <strong>Menu → Preferences → AI Settings</strong>, toggle{' '}
+                <strong>MCP Server</strong> to <strong>On</strong>, accept the Terms of Use, then click{' '}
+                <strong>Reconnect FlexMLS</strong>.
+                {flexmlsState.openHouseSyncMeta?.handshakeError
+                  ? ` (${flexmlsState.openHouseSyncMeta.handshakeError})`
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => refreshFlexmlsListings({ forceRefresh: true })}
+              disabled={isLoadingListings}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.42rem 0.78rem',
+                borderRadius: '8px',
+                border: '1px solid rgba(180, 83, 9, 0.35)',
+                backgroundColor: '#ffffff',
+                color: '#78350f',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              <RefreshCw size={13} className={isLoadingListings ? 'animate-spin' : ''} />
+              {isLoadingListings ? 'Checking...' : 'Re-check FlexMLS'}
+            </button>
+            <button
+              type="button"
+              onClick={() => connectFlexmlsAccount(window.location.pathname)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.42rem 0.85rem',
+                borderRadius: '8px',
+                border: 'none',
+                backgroundColor: '#b45309',
+                color: '#ffffff',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              Reconnect FlexMLS
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* FOCAL POINT 1: MLS vs. Syndicate Open House Contradictions Alert */}
-      {flexmlsState?.connected && contradictions.length > 0 && (
+      {flexmlsState?.connected && !flexmlsState?.mcpSetupRequired && contradictions.length > 0 && (
         <div
           role="region"
           aria-label="MLS vs Syndicate Open House Contradictions"
