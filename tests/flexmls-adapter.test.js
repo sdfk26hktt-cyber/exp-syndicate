@@ -1447,8 +1447,8 @@ test('Spark Public Open House shapes, multi-line Markdown, RESO UTC timestamps, 
     fetchImpl: mockSessionFetch
   });
 
-  // Broad limit clamped to schema maximum (50), and targeted mls_number lookup executed without extra date/address filters
-  assert.ok(calledOhArgs.some((a) => a.limit === 50 && !a.mls_number));
+  // Broad limit uses Spark-safe <=25 cap, and targeted mls_number lookup executed without extra date/address filters
+  assert.ok(calledOhArgs.some((a) => a.limit === 25 && !a.mls_number));
   assert.ok(calledOhArgs.some((a) => a.mls_number === '955625' && !a.start_date));
   assert.equal(livePayload.openHouses.length, 2);
   assert.equal(livePayload.openHouseSyncMeta.toolSchemas.length, 3);
@@ -1464,6 +1464,303 @@ test('Spark Public Open House shapes, multi-line Markdown, RESO UTC timestamps, 
 
   assert.equal(reconciliation.contradictions.length, 0);
   assert.deepEqual(reconciliation.verifiedBookingIds, ['book-gibbs', 'book-lolo']);
+});
+
+test('Exact production FlexMLS MCP tool suite: enforces _limit<=25, skips Metadata/ShowPhoto/CreateSharedLink, resolves Spark listing_keys, and verifies 4624 Lolo Caldera Way & 5304 Cornell Ave via ListingsListOpenHouses', async () => {
+  const invokedTools = [];
+
+  const mockRealFlexmlsFetch = async (_url, init) => {
+    const rpc = JSON.parse(init.body);
+    if (rpc.method === 'initialize') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return { jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' } };
+        }
+      };
+    }
+    if (rpc.method === 'notifications/initialized') {
+      return { ok: true, status: 202, headers: { get: () => null } };
+    }
+    if (rpc.method === 'tools/list') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        async json() {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              tools: [
+                {
+                  name: 'MarketStatisticsAbsorption',
+                  inputSchema: { properties: { Options: { type: 'string' } } }
+                },
+                {
+                  name: 'ListingMetadataOpenHousesAdditinalInfo',
+                  inputSchema: { properties: {} }
+                },
+                {
+                  name: 'ListingsListingSearch',
+                  inputSchema: {
+                    properties: {
+                      property_type_codes: { type: 'array' },
+                      status_values: { type: 'array' },
+                      _orderby: { type: 'string' },
+                      _limit: { type: 'integer' },
+                      _page: { type: 'integer' },
+                      _filter: { type: 'string' },
+                      _select: { type: 'string' }
+                    }
+                  }
+                },
+                {
+                  name: 'ListingsListOpenHouses',
+                  inputSchema: {
+                    properties: { listing_key: { type: 'string' } },
+                    required: ['listing_key']
+                  }
+                },
+                {
+                  name: 'ListingsListPhotos',
+                  inputSchema: {
+                    properties: { listing_key: { type: 'string' } },
+                    required: ['listing_key']
+                  }
+                },
+                {
+                  name: 'ListingsMyListings',
+                  inputSchema: {
+                    properties: {
+                      _orderby: { type: 'string' },
+                      _limit: { type: 'integer' },
+                      _page: { type: 'integer' },
+                      _filter: { type: 'string' },
+                      _select: { type: 'string' }
+                    }
+                  }
+                },
+                {
+                  name: 'ListingsShowPhoto',
+                  inputSchema: {
+                    properties: { listing_key: { type: 'string' }, photo_id: { type: 'string' } },
+                    required: ['listing_key', 'photo_id']
+                  }
+                },
+                {
+                  name: 'ListingsCreateSharedLink',
+                  inputSchema: {
+                    properties: { listing_ids: { type: 'array' }, type: { type: 'string' } }
+                  }
+                }
+              ]
+            }
+          };
+        }
+      };
+    }
+
+    if (rpc.method === 'tools/call') {
+      const { name, arguments: args } = rpc.params;
+      invokedTools.push({ name, args });
+
+      // Enforce real FlexMLS server constraint: _limit must be between 0 and 25!
+      if ((name === 'ListingsListingSearch' || name === 'ListingsMyListings') && args._limit > 25) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: 'Error: _limit must be an integer between 0 and 25' }]
+              }
+            };
+          }
+        };
+      }
+
+      if (name === 'ListingsMyListings') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() {
+            return { jsonrpc: '2.0', id: rpc.id, result: { structuredContent: { results: [] } } };
+          }
+        };
+      }
+
+      if (name === 'ListingsListingSearch') {
+        const f = String(args._filter || '');
+        const matchedResults = [];
+        if (f.includes("'955257'")) {
+          matchedResults.push({
+            Id: '20260501000095525700000000',
+            StandardFields: {
+              ListingKey: '20260501000095525700000000',
+              ListingId: '955257',
+              MlsStatus: 'Active',
+              ListPrice: 210000,
+              UnparsedAddress: '4624 Lolo Caldera Way, El Paso, TX 79938'
+            }
+          });
+        }
+        if (f.includes("StreetNumber Eq '5304'") && f.includes("StreetName Eq 'Cornell'")) {
+          matchedResults.push({
+            Id: '20260501000095600000000000',
+            StandardFields: {
+              ListingKey: '20260501000095600000000000',
+              ListingId: '956000',
+              MlsStatus: 'Active',
+              ListPrice: 265000,
+              UnparsedAddress: '5304 Cornell Ave, El Paso, TX 79924'
+            }
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { structuredContent: { results: matchedResults } }
+            };
+          }
+        };
+      }
+
+      if (name === 'ListingsListPhotos') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                structuredContent: {
+                  results: [
+                    {
+                      Order: 1,
+                      Primary: true,
+                      Uri1600: `https://cdn.resize.sparkplatform.com/ep/1600x1200/true/${args.listing_key}-1-o`
+                    }
+                  ]
+                }
+              }
+            };
+          }
+        };
+      }
+
+      if (name === 'ListingsListOpenHouses') {
+        const ohByKey = {
+          '20260501000095525700000000': [
+            {
+              Id: 'oh-lolo-upcoming',
+              Date: '12/17/2026',
+              StartTime: '03:30 PM',
+              EndTime: '05:30 PM',
+              Comments: 'Open House at this beautiful home hosted by Jesus V.'
+            },
+            {
+              Id: 'oh-lolo-past',
+              Date: '12/13/2026',
+              StartTime: '02:00 PM',
+              EndTime: '04:00 PM',
+              Comments: 'Open House at this beautiful home hosted by Kijana'
+            }
+          ],
+          '20260501000095600000000000': []
+        };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { structuredContent: { results: ohByKey[args.listing_key] || [] } }
+            };
+          }
+        };
+      }
+    }
+    throw new Error(`Unexpected RPC: ${rpc.method}`);
+  };
+
+  const bookings = [
+    {
+      id: 'book-lolo-1217',
+      listing_id: 'fub-sisu-1',
+      listing_address: '4624 Lolo Caldera Way, El Paso, TX 79938',
+      agent_name: 'Jesus Alejandro Vega',
+      date: '2026-12-17',
+      start_time: '15:30',
+      end_time: '17:30',
+      status: 'approved'
+    },
+    {
+      id: 'book-cornell-1217',
+      listing_id: 'fub-sisu-2',
+      listing_address: '5304 Cornell Ave, El Paso, TX 79924',
+      agent_name: 'Syndicate Host',
+      date: '2026-12-17',
+      start_time: '13:00',
+      end_time: '15:00',
+      status: 'approved'
+    }
+  ];
+
+  const res = await fetchFlexmlsActiveListingsForMember({
+    env: { FLEXMLS_MCP_ENABLED: 'true', FLEXMLS_MCP_MODE: 'live' },
+    authenticatedUser: { id: 'u1', email: 'brian@brianburds.com', role: 'admin' },
+    memberAccessToken: 'mock-live-token',
+    fubDealsOverride: [],
+    bookingsOverride: bookings,
+    bookedMlsNumbers: ['955257'],
+    fetchImpl: mockRealFlexmlsFetch
+  });
+
+  // Never called metadata, single-photo, or mutating CreateSharedLink tools
+  assert.ok(!invokedTools.some((c) => c.name === 'ListingMetadataOpenHousesAdditinalInfo'));
+  assert.ok(!invokedTools.some((c) => c.name === 'ListingsShowPhoto'));
+  assert.ok(!invokedTools.some((c) => c.name === 'ListingsCreateSharedLink'));
+  assert.ok(!res.openHouseSyncMeta.discoveredTools.includes('ListingsCreateSharedLink'));
+
+  // Called ListingsListOpenHouses with 26-digit Spark listing_key
+  assert.ok(
+    invokedTools.some(
+      (c) =>
+        c.name === 'ListingsListOpenHouses' &&
+        c.args.listing_key === '20260501000095525700000000'
+    )
+  );
+
+  // Reconcile on 2026-12-17: 4624 Lolo Caldera Way is VERIFIED, 5304 Cornell Ave is accurately flagged MISSING ON FLEXMLS (with resolved MLS #956000!)
+  const rec = reconcileOpenHousesWithMls({
+    bookings,
+    mlsOpenHouses: res.openHouses,
+    listings: res.listings,
+    referenceDateYmd: '2026-12-17',
+    isMlsConnected: true
+  });
+
+  assert.deepEqual(rec.verifiedBookingIds, ['book-lolo-1217']);
+  assert.equal(rec.contradictions.length, 1);
+  assert.equal(rec.contradictions[0].booking.id, 'book-cornell-1217');
+  assert.equal(rec.contradictions[0].mls_number, '956000');
 });
 
 

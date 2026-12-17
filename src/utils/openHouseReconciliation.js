@@ -197,10 +197,11 @@ export function formatTime12h(timeStr) {
  * Normalize a single RESO / Spark / FlexMLS OpenHouse object.
  */
 export function mapRawMlsOpenHouse(raw = {}, parentListing = null) {
-  const fields =
-    raw.StandardFields && typeof raw.StandardFields === 'object'
-      ? { ...raw, ...raw.StandardFields }
-      : raw;
+  const nestedFields =
+    (raw.StandardFields && typeof raw.StandardFields === 'object' ? raw.StandardFields : null) ||
+    (raw.standard_fields && typeof raw.standard_fields === 'object' ? raw.standard_fields : null) ||
+    (raw.attributes && typeof raw.attributes === 'object' ? raw.attributes : null);
+  const fields = nestedFields ? { ...raw, ...nestedFields } : raw;
 
   const rawStatus = String(
     fields.OpenHouseStatus || fields.Status || fields.status || 'Active'
@@ -322,6 +323,8 @@ export function mapRawMlsOpenHouse(raw = {}, parentListing = null) {
     fields.TimeRange ||
       fields.PublicOpenHouseTime ||
       fields.OpenHouseTime ||
+      fields.FormattedTime ||
+      fields.formatted_time ||
       fields.time_window ||
       fields.time_range ||
       fields.open_house_time ||
